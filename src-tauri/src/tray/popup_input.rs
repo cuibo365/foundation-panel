@@ -18,7 +18,6 @@ use crate::tray_prefs::{self, Action, ClickGate, Decision, Gesture, Variant};
 use serde_json::{Value, json};
 use super::read_order::{self, Basis, Coalescer, Latest, Outbox};
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use tauri::menu::Menu;
 
 static GATE: Mutex<Option<ClickGate>> = Mutex::new(None);
 /// Opens of the menu window that failed in a row; two switch the icon back to the native menu until the person changes the setting.
@@ -73,27 +72,11 @@ pub(super) fn right_click_plan(wants_native: bool, attached: bool) -> RightClick
     }
 }
 
-/// Gives the icon the native menu or takes it away, as `use_native_menu` says.
-pub(super) fn apply_menu_mode<R: Runtime>(app: &AppHandle<R>) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    if use_native_menu() {
-        match build_tray_menu(app) {
-            Ok(menu) => {
-                match tray.set_menu(Some(menu)) {
-                    Ok(()) => note_native_attached(true),
-                    Err(e) => error!("tray: the native menu could not be attached: {}", e),
-                }
-                refresh_native_sliders_if_native(app);
-            }
-            Err(e) => error!("tray: the native menu could not be built: {}", e),
-        }
-    } else {
-        match tray.set_menu(None::<Menu<R>>) {
-            Ok(()) => note_native_attached(false),
-            Err(e) => error!("tray: the native menu could not be removed: {}", e),
-        }
-    }
-}
+/// 托盘菜单已整体让给 easy-remote-client 的 JS（tray.ts 启动时挂在 TrayIcon("main") 上）。
+/// 原生菜单的动态挂/摘逻辑全部作废：既不挂 panel 菜单，也【绝不能】摘——
+/// 旧实现 else 分支的 set_menu(None) 会把 client 挂的菜单删掉。
+/// 保留空函数，所有调用点（失败计数、设置变更、refresh）无需改动。
+pub(super) fn apply_menu_mode<R: Runtime>(_app: &AppHandle<R>) {}
 
 /// The person saved the settings: the popup gets another chance.
 pub(super) fn reset_failures() {

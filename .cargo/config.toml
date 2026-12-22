@@ -1,0 +1,7 @@
+# 用 rust-lld 替换默认的 MSVC link.exe：链接是 dev 迭代最后一步的大头
+# （100MB+ exe/PDB 单线程写盘），lld 通常快 2~5 倍。
+# 注意：[target] 层级对所有 profile 生效——dev / release / release-lto 都会用 lld，
+# 产物是标准 exe + PDB，崩溃报告符号解析不受影响。
+# 切换后每个 profile 各有一次全量重编（指纹变化），属一次性成本。
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

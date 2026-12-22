@@ -19,6 +19,7 @@ mod controller_input;
 mod controllermeta;
 mod ctx_popup;
 mod desktop_settings;
+mod easy_remote;
 mod dev_tools;
 mod device_config;
 mod doctor_local;
@@ -251,6 +252,16 @@ fn main() {
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_notification::init())
             .plugin(tauri_plugin_fs::init())
+            // easy-remote 前端（src-client）用到的插件，初始化参数与 easy-remote-client 一致
+            .plugin(tauri_plugin_os::init())
+            .plugin(tauri_plugin_clipboard_manager::init())
+            .plugin(tauri_plugin_process::init())
+            // 注册表值会写成 `"<exe>" --autostart`：开机拉起时带上这个标记
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec!["--autostart"]),
+            ))
+            .plugin(tauri_plugin_shell::init())
     };
     let invoke_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             commands::toggle_dark_mode,
@@ -510,6 +521,61 @@ fn main() {
             pin_window::pin_pairing_client,
             pin_window::pin_window_selftest,
             start_guide::take_pending_start_guide,
+            // easy-remote 的直连客户端命令（文件级复制自 easy-remote-client，只保留直连模式；
+            // 原 update_user_tray / uses_user_tray 是 client 自己的托盘命令，未随壳注册）
+            easy_remote::parse_network_config,
+            easy_remote::generate_network_config,
+            easy_remote::run_network_instance,
+            easy_remote::collect_network_info,
+            easy_remote::get_vpn_portal_info,
+            easy_remote::patch_vpn_portal_clients,
+            easy_remote::set_logging_level,
+            easy_remote::easytier_version,
+            easy_remote::local_hostname,
+            easy_remote::set_dock_visibility,
+            easy_remote::list_network_instance_ids,
+            easy_remote::remove_network_instance,
+            easy_remote::update_network_config_state,
+            easy_remote::save_network_config,
+            easy_remote::validate_config,
+            easy_remote::get_config,
+            easy_remote::load_configs,
+            easy_remote::get_network_metas,
+            easy_remote::get_management_status,
+            easy_remote::init_service,
+            easy_remote::set_service_status,
+            easy_remote::get_service_status,
+            easy_remote::init_rpc_connection,
+            easy_remote::is_client_running,
+            easy_remote::init_web_client,
+            easy_remote::is_web_client_connected,
+            easy_remote::get_log_dir_path,
+            easy_remote::get_core_log_dir_path,
+            easy_remote::launch_moonlight,
+            easy_remote::focus_moonlight,
+            easy_remote::close_moonlight,
+            easy_remote::moonlight_alive,
+            easy_remote::pair_device,
+            easy_remote::check_pair_status,
+            easy_remote::check_local_pair,
+            easy_remote::forget_device,
+            easy_remote::client_peers,
+            easy_remote::uses_user_tray,
+            easy_remote::update_user_tray,
+            easy_remote::client::client_state,
+            easy_remote::client::client_login,
+            easy_remote::client::client_logout,
+            easy_remote::client::client_refresh,
+            easy_remote::client::client_list_devices,
+            easy_remote::client::client_delete_device,
+            easy_remote::client::get_direct_config,
+            easy_remote::client::set_direct_config,
+            easy_remote::streaming::get_streaming_config,
+            easy_remote::streaming::set_streaming_config,
+            easy_remote::devices::load_device_roster,
+            easy_remote::devices::remove_device_roster,
+            easy_remote::instance_base::save_instance_base,
+            easy_remote::instance_base::load_instance_base,
         ];
     let application = builder
         .setup(|app| {

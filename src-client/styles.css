@@ -1,0 +1,74 @@
+@layer tailwind-base, primevue, tailwind-utilities;
+
+@layer tailwind-base {
+  @tailwind base;
+}
+
+@layer tailwind-utilities {
+  @tailwind components;
+  @tailwind utilities;
+}
+
+:root {
+  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 24px;
+  font-weight: 400;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* 全局撑满视口 + 窗口层不出现滚动条。
+   原来写在 pages/index.vue 的非 scoped style 里，只有进过首页才生效；
+   现在有多个页面（/devices、/login），放全局才一致。 */
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+}
+
+.card {
+  background: var(--surface-card);
+  padding: 2rem;
+  border-radius: 10px;
+  margin-bottom: 1rem;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-track {
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background-color: #0000005d;
+}
+
+.p-password {
+  width: 100%;
+}
+
+.p-password>input {
+  width: 100%;
+}
+/* 参数说明 ? 角标的悬浮提示：默认宽度太窄导致换行过碎，放宽到 320px。
+   Tooltip 挂在 body 下，scoped 样式够不着，只能放全局。 */
+.p-tooltip {
+  max-width: 320px;
+}

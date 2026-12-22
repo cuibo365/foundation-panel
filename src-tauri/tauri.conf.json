@@ -4,9 +4,9 @@
   "version": "0.0.0-dev",
   "identifier": "com.212333.app",
   "build": {
-    "beforeDevCommand": "npm run dev:renderer",
-    "devUrl": "http://localhost:8080",
-    "beforeBuildCommand": "npm run build:renderer",
+    "beforeDevCommand": "npm run dev:client",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build:client",
     "frontendDist": "../dist"
   },
   "bundle": {
