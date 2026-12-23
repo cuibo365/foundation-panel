@@ -229,8 +229,8 @@ pub fn setup_application(app: &mut App) -> Result<(), Box<dyn std::error::Error>
         let client = std::sync::Arc::clone(&crate::easy_remote::client::CLIENT);
         client.spawn_sync(app.handle().clone());
     }
-    #[cfg(target_os = "windows")]
-    crate::easy_remote::host_clipboard::spawn();
+    // 剪贴板用户会话代理由 panel 原生的 `clipboard::auto_start` 承担（desktop_settings.clipboard_sync_enabled 门控）；
+    // 旧 easy-remote-client 内嵌的 host_clipboard 已随 client 壳子一并弃用（2026-12-23）。
     app.manage(tasks);
 
     Ok(())

@@ -58,7 +58,7 @@ impl PairFlavor {
 
     /// 预取配对 PIN。不需要预取的版本返回 `Ok(None)`。
     ///
-    /// 基地版：`POST {web_base}/api/qr-pair`（`web_base` 是对端发现端口的
+    /// 基地版：`POST {web_base}/peer/qr-pair`（`web_base` 是对端发现端口的
     /// 代理根，Basic 认证 = 网络名/密钥）→
     /// `{status, pin, host, port, url, expires_in}`。404 说明对端根本
     /// 不是基地版——按「版本与设置不符」报错（选错版本的兜底文案 A）。
@@ -71,7 +71,7 @@ impl PairFlavor {
         match self {
             Self::Official => Ok(None),
             Self::Foundation => {
-                let url = format!("{web_base}/api/qr-pair");
+                let url = format!("{web_base}/peer/qr-pair");
                 let resp = client
                     .post(&url)
                     .basic_auth(&creds.username, Some(&creds.password))
@@ -80,25 +80,25 @@ impl PairFlavor {
                     .with_context(|| format!("请求 {url} 失败"))?;
                 if resp.status() == StatusCode::NOT_FOUND {
                     bail!(
-                        "对端没有 /api/qr-pair（只有基地版 Sunshine 才有扫码配对）——\
+                        "对端没有 /peer/qr-pair（只有基地版 Sunshine 才有扫码配对）——\
                          对端实际装的可能是官方版，请核对被控端设置页的「Sunshine 版本」"
                     );
                 }
                 if resp.status() == StatusCode::UNAUTHORIZED
                     || resp.status() == StatusCode::FORBIDDEN
                 {
-                    bail!("/api/qr-pair 拒绝了网络凭据（两台设备可能不在同一个网络里）");
+                    bail!("/peer/qr-pair 拒绝了网络凭据（两台设备可能不在同一个网络里）");
                 }
                 if !resp.status().is_success() {
-                    bail!("/api/qr-pair 返回 {}", resp.status());
+                    bail!("/peer/qr-pair 返回 {}", resp.status());
                 }
-                let body: serde_json::Value = resp.json().await.context("解析 /api/qr-pair 响应失败")?;
+                let body: serde_json::Value = resp.json().await.context("解析 /peer/qr-pair 响应失败")?;
                 // ptree 版接口把 status 写成 `"true"` 字符串，必须宽松判定，
                 // 否则成功也会被判失败（详见 `super::json_bool`）。
                 if !super::json_bool(body.get("status")) {
                     // 失败时把原始响应打进日志：这条端点一旦再次报错，
                     // 「未知错误」这种无信息文案就帮不上忙了。
-                    super::log_line(&format!("/api/qr-pair 原始响应：{body}"));
+                    super::log_line(&format!("/peer/qr-pair 原始响应：{body}"));
                     let err = body
                         .get("error")
                         .and_then(|v| v.as_str())

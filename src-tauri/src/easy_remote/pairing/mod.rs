@@ -52,7 +52,7 @@
 //!
 //! **Web UI 请求一律走对端代理**（2026-12-18 改版）：所有 `/api/pin`、
 //! `/api/qr-pair` 请求发到对端发现端口（48979 = Sunshine 基口 − 10）的
-//! `/sunshine/api/*`，由 svc 用 local-auth.token（基地版）或用户配置的账密
+//! `/peer/*`，由 svc 用 local-auth.token（基地版）或用户配置的账密
 //! （官方版）认证本机 Sunshine。控制端认证用 HTTP Basic = 网络名 / 网络密钥
 //! ——**Sunshine 账密不再出现在控制端**，[Creds] 的字段语义就是网络凭据。
 
@@ -148,7 +148,7 @@ impl PairReport {
 /// 对端代理的认证凭据：**网络名 / 网络密钥**（不是 Sunshine 账密）。
 ///
 /// 2026-12-18 改版后所有 Web UI 请求都走对端发现端口的代理
-/// （`http://{host}:48979/sunshine/api/*`），svc 收到后用网络凭据校验控制端、
+/// （`http://{host}:48979/peer/*`），svc 收到后用网络凭据校验控制端、
 /// 用 local-auth.token（基地版）或用户配置账密（官方版）认证本机 Sunshine。
 /// 字段名保留 username/password 是为了少动调用点，语义按网络凭据读。
 #[derive(Debug, Clone)]
@@ -220,7 +220,7 @@ pub async fn pair_host(
     // 所有 Web UI 请求走对端发现端口的代理（svc 用 local-auth.token 认证
     // 本机 Sunshine），不再直连对端 Web UI。scheme 恒 http（发现服务本身
     // 是明文 HTTP），网络凭据已在发现查询里验证过。
-    let base = format!("http://{host}:{}/sunshine", crate::easy_remote::discovery::discovery_port());
+    let base = format!("http://{host}:{}/peer", crate::easy_remote::discovery::discovery_port());
     let nv_addr = format!("{host}:{http_port}");
     log_line(&format!(
         "发现服务：对端串流 base={nv_addr}（版本={}），Web UI 请求走代理 {base}",

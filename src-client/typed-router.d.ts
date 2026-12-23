@@ -21,6 +21,7 @@ declare module 'vue-router/auto-routes' {
     '/': RouteRecordInfo<'/', '/', Record<never, never>, Record<never, never>>,
     '/device/[id]': RouteRecordInfo<'/device/[id]', '/device/:id', { id: ParamValue<true> }, { id: ParamValue<false> }>,
     '/login': RouteRecordInfo<'/login', '/login', Record<never, never>, Record<never, never>>,
+    '/logs': RouteRecordInfo<'/logs', '/logs', Record<never, never>, Record<never, never>>,
     '/network': RouteRecordInfo<'/network', '/network', Record<never, never>, Record<never, never>>,
     '/streaming-controller': RouteRecordInfo<'/streaming-controller', '/streaming-controller', Record<never, never>, Record<never, never>>,
     '/streaming-host': RouteRecordInfo<'/streaming-host', '/streaming-host', Record<never, never>, Record<never, never>>,

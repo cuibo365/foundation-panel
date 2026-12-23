@@ -41,7 +41,6 @@
     "os:allow-arch",
     "os:allow-hostname",
     "os:allow-platform",
-    "os:allow-locale",
-    "autostart:default"
+    "os:allow-locale"
   ]
 }

@@ -45,13 +45,15 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# No breakpoints are needed in day-to-day dev: keep only line tables (panic
-# backtraces still resolve to source lines) and a light optimisation level so
-# the GUI runs close to release speed. The shipped release profile is untouched.
+# No breakpoints are needed in day-to-day dev (debugging is log-driven): skip
+# debug info entirely like rayburst's dev profile. opt-level stays 0: optimisation
+# passes were the dominant cost of the 231s bin rebuild (cargo-timings 2026-12-22)
+# and dev builds are for debugging anyway. The shipped release profile is untouched.
+# Trade-off: panic backtraces resolve to addresses only, no source lines.
 # Sources: panel-cargo-dev-profile
 [profile.dev]
-debug = "line-tables-only"
-opt-level = 1
+debug = false
+opt-level = 0
 
 # The windows crates are machine-generated Win32 bindings (windows 0.59/0.61/0.62,
 # windows-sys x5, windows-core x3 in the lockfile); debugging them is useless and
@@ -106,7 +108,6 @@ tauri-plugin-shell = "=2.3.6"
 tauri-plugin-process = "=2.3.1"
 tauri-plugin-clipboard-manager = "=2.3.3"
 tauri-plugin-os = "=2.3.2"
-tauri-plugin-autostart = "=2.0.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 once_cell = "1.21.3"
@@ -158,8 +159,8 @@ rsa = { version = "0.9", features = ["pem"] }
 aes = "0.8"
 x509-parser = "0.18"
 time = "0.3"
-# host_clipboard 的 DIB 转 BMP 用 winapi（moonwin.rs 用的是上面已有的 windows crate）。
-winapi = { version = "0.3", features = ["securitybaseapi", "processthreadsapi", "winuser", "winbase"] }
+# 备注：原 easy-remote-client 内嵌的 host_clipboard 已弃用（2026-12-23），
+# 其专用的 winapi 依赖（DIB 转 BMP）一并摘除；moonwin.rs 用上面已有的 windows crate。
 
 [features]
 # by default Tauri runs in production mode

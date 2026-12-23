@@ -136,8 +136,17 @@ const PROXY_PORT_START: u16 = 48081;
 const PROXY_PORT_END: u16 = 48090;
 
 /// 获取代理服务器实际使用的端口
+/// 面板内部消费方（RTSS 监控、WebView iframe 导航等）统一走的 Sunshine API
+/// 基址。【2026-12-23 改指 svc 回环服务】：原 48081 本地代理已停用
+/// （ensure_started 提前 return），svc 对 127.0.0.1 来源免 Basic 且
+/// `api/*` 自动注入 local-auth.token 转发 Sunshine，`steam-api/*`、
+/// 静态 WebUI 同样可用。端口解析与 svc 完全同一套（env 覆盖 + 常量），
+/// 不会与 svc 实际监听口脱节。
 pub fn get_proxy_port() -> u16 {
-    PROXY_PORT.load(Ordering::Relaxed)
+    std::env::var("CC_REMOTE_DISCOVERY_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .unwrap_or(crate::easy_remote::discovery::DEFAULT_DISCOVERY_PORT)
 }
 
 /// 获取代理服务器的完整 URL
@@ -287,32 +296,50 @@ pub async fn wait_for_proxy_ready(app: AppHandle) -> Result<String, String> {
 
 /// Start the local Web UI proxy on first use. Hidden tray-only startup does
 /// not need the router, listener, or proxy HTTP clients resident in memory.
+///
+/// 【2026-12-23 停用本地代理监听】48081 的 HTTP 端点已下线：被控端设置页
+/// iframe 与 RTSS/帧率等消费方全部改走 svc 的回环服务（127.0.0.1:48979，
+/// 见 easy-remote-svc/src/discovery.rs 的回环分流），代理监听不再需要。
+/// 保留函数签名与全部调用点（windows.rs / tray/actions.rs /
+/// wait_for_proxy_ready），恢复监听时把提前 return 删掉即可。
+/// 注意：SUNSHINE_TARGET 的初始化（原 spawn 里的 set_sunshine_target）
+/// 随之停用，目标依赖 static 默认值 47990 与 tray/app.rs 的两处显式写入，
+/// launch_host_app / close_host_app 行为不变。
 pub fn ensure_started<R: Runtime>(app: &AppHandle<R>) {
-    if PROXY_READY.load(Ordering::Acquire) || PROXY_START_REQUESTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    let _ = app; // 保留签名，调用点不动
+    // 提前 return：不 spawn、不监听 48081。恢复时删除下面这行。
+    return;
 
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Ok(dev_target) = std::env::var("WEBUI_DEV_TARGET") {
-            info!("🛠️ [开发模式] 检测到 WEBUI_DEV_TARGET 环境变量");
-            info!("🎯 代理目标: {}", dev_target);
-            set_sunshine_target(dev_target);
-        } else {
-            match crate::sunshine::get_sunshine_url().await {
-                Ok(url) => {
-                    info!("🎯 Sunshine URL: {}", url);
-                    set_sunshine_target(url.trim_end_matches('/').to_string());
+    #[allow(unreachable_code)]
+    {
+        if PROXY_READY.load(Ordering::Acquire)
+            || PROXY_START_REQUESTED.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(dev_target) = std::env::var("WEBUI_DEV_TARGET") {
+                info!("🛠️ [开发模式] 检测到 WEBUI_DEV_TARGET 环境变量");
+                info!("🎯 代理目标: {}", dev_target);
+                set_sunshine_target(dev_target);
+            } else {
+                match crate::sunshine::get_sunshine_url().await {
+                    Ok(url) => {
+                        info!("🎯 Sunshine URL: {}", url);
+                        set_sunshine_target(url.trim_end_matches('/').to_string());
+                    }
+                    Err(e) => warn!("⚠️ 无法获取 Sunshine URL，使用默认: {}", e),
                 }
-                Err(e) => warn!("⚠️ 无法获取 Sunshine URL，使用默认: {}", e),
             }
-        }
 
-        if let Err(e) = start_proxy_server(&app).await {
-            error!("❌ 代理服务器启动失败: {}", e);
-        }
-        PROXY_START_REQUESTED.store(false, Ordering::Release);
-    });
+            if let Err(e) = start_proxy_server(&app).await {
+                error!("❌ 代理服务器启动失败: {}", e);
+            }
+            PROXY_START_REQUESTED.store(false, Ordering::Release);
+        });
+    }
 }
 
 /// 设置 Sunshine 目标 URL

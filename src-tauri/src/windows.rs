@@ -22,7 +22,7 @@ struct ToolWindowMoveSave {
 static TOOL_WINDOW_MOVE_SAVE: LazyLock<Mutex<ToolWindowMoveSave>> =
     LazyLock::new(|| Mutex::new(ToolWindowMoveSave::default()));
 
-const MAIN_WINDOW_ID: &str = "main";
+pub(crate) const MAIN_WINDOW_ID: &str = "main";
 const DESKTOP_WINDOW_ID: &str = "desktop";
 const TOOL_WINDOW_ID: &str = "tool_window";
 #[cfg(debug_assertions)]

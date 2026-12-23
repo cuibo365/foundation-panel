@@ -17,6 +17,7 @@ declare global {
   const buildDirectNetworkConfig: typeof import('./composables/remote_client')['buildDirectNetworkConfig']
   const checkLocalPair: typeof import('./composables/backend')['checkLocalPair']
   const checkPairStatus: typeof import('./composables/backend')['checkPairStatus']
+  const clearPanelLogs: typeof import('./composables/backend')['clearPanelLogs']
   const clearVpnPortalClients: typeof import('./composables/backend')['clearVpnPortalClients']
   const closeMoonlight: typeof import('./composables/backend')['closeMoonlight']
   const collectNetworkInfo: typeof import('./composables/backend')['collectNetworkInfo']
@@ -42,12 +43,14 @@ declare global {
   const getCoreLogDirPath: typeof import('./composables/backend')['getCoreLogDirPath']
   const getCurrentInstance: typeof import('vue')['getCurrentInstance']
   const getCurrentScope: typeof import('vue')['getCurrentScope']
+  const getDesktopSettings: typeof import('./composables/backend')['getDesktopSettings']
   const getDirectConfig: typeof import('./composables/backend')['getDirectConfig']
   const getEasytierVersion: typeof import('./composables/backend')['getEasytierVersion']
   const getLocalHostname: typeof import('./composables/backend')['getLocalHostname']
   const getManagementStatus: typeof import('./composables/backend')['getManagementStatus']
   const getMobileTunConfig: typeof import('./composables/backend')['getMobileTunConfig']
   const getNetworkMetas: typeof import('./composables/backend')['getNetworkMetas']
+  const getPanelLogs: typeof import('./composables/backend')['getPanelLogs']
   const getServiceStatus: typeof import('./composables/backend')['getServiceStatus']
   const getStreamingConfig: typeof import('./composables/backend')['getStreamingConfig']
   const getVpnPortalInfo: typeof import('./composables/backend')['getVpnPortalInfo']
@@ -106,6 +109,7 @@ declare global {
   const removeVpnPortalClient: typeof import('./composables/backend')['removeVpnPortalClient']
   const resolveComponent: typeof import('vue')['resolveComponent']
   const runNetworkInstance: typeof import('./composables/backend')['runNetworkInstance']
+  const saveDesktopSettings: typeof import('./composables/backend')['saveDesktopSettings']
   const saveDirectConfig: typeof import('./composables/remote_client')['saveDirectConfig']
   const saveNetworkConfig: typeof import('./composables/backend')['saveNetworkConfig']
   const saveStreamingConfig: typeof import('./composables/backend')['saveStreamingConfig']
@@ -173,6 +177,7 @@ declare module 'vue' {
     readonly autoApplyRemoteNetwork: UnwrapRef<typeof import('./composables/remote_client')['autoApplyRemoteNetwork']>
     readonly buildDirectNetworkConfig: UnwrapRef<typeof import('./composables/remote_client')['buildDirectNetworkConfig']>
     readonly checkLocalPair: UnwrapRef<typeof import('./composables/backend')['checkLocalPair']>
+    readonly clearPanelLogs: UnwrapRef<typeof import('./composables/backend')['clearPanelLogs']>
     readonly clearVpnPortalClients: UnwrapRef<typeof import('./composables/backend')['clearVpnPortalClients']>
     readonly closeMoonlight: UnwrapRef<typeof import('./composables/backend')['closeMoonlight']>
     readonly collectNetworkInfo: UnwrapRef<typeof import('./composables/backend')['collectNetworkInfo']>
@@ -198,11 +203,13 @@ declare module 'vue' {
     readonly getCoreLogDirPath: UnwrapRef<typeof import('./composables/backend')['getCoreLogDirPath']>
     readonly getCurrentInstance: UnwrapRef<typeof import('vue')['getCurrentInstance']>
     readonly getCurrentScope: UnwrapRef<typeof import('vue')['getCurrentScope']>
+    readonly getDesktopSettings: UnwrapRef<typeof import('./composables/backend')['getDesktopSettings']>
     readonly getDirectConfig: UnwrapRef<typeof import('./composables/backend')['getDirectConfig']>
     readonly getEasytierVersion: UnwrapRef<typeof import('./composables/backend')['getEasytierVersion']>
     readonly getLocalHostname: UnwrapRef<typeof import('./composables/backend')['getLocalHostname']>
     readonly getManagementStatus: UnwrapRef<typeof import('./composables/backend')['getManagementStatus']>
     readonly getNetworkMetas: UnwrapRef<typeof import('./composables/backend')['getNetworkMetas']>
+    readonly getPanelLogs: UnwrapRef<typeof import('./composables/backend')['getPanelLogs']>
     readonly getServiceStatus: UnwrapRef<typeof import('./composables/backend')['getServiceStatus']>
     readonly getStreamingConfig: UnwrapRef<typeof import('./composables/backend')['getStreamingConfig']>
     readonly getVpnPortalInfo: UnwrapRef<typeof import('./composables/backend')['getVpnPortalInfo']>
@@ -260,6 +267,7 @@ declare module 'vue' {
     readonly removeVpnPortalClient: UnwrapRef<typeof import('./composables/backend')['removeVpnPortalClient']>
     readonly resolveComponent: UnwrapRef<typeof import('vue')['resolveComponent']>
     readonly runNetworkInstance: UnwrapRef<typeof import('./composables/backend')['runNetworkInstance']>
+    readonly saveDesktopSettings: UnwrapRef<typeof import('./composables/backend')['saveDesktopSettings']>
     readonly saveDirectConfig: UnwrapRef<typeof import('./composables/remote_client')['saveDirectConfig']>
     readonly saveNetworkConfig: UnwrapRef<typeof import('./composables/backend')['saveNetworkConfig']>
     readonly saveStreamingConfig: UnwrapRef<typeof import('./composables/backend')['saveStreamingConfig']>

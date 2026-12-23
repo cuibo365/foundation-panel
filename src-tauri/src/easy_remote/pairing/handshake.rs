@@ -31,8 +31,8 @@
 //! 客户端身份，输出服务端证书与标识；要不要落盘、怎么提示用户，由调用方决定。
 //!
 //! PIN 的送达方式由对端版本决定（[`super::flavor::PairFlavor`]）：
-//! 官方版本模块生成 PIN 并**自动**提交给对端代理（`POST /sunshine/api/pin`，
-//! 免人工）；基地版先 `POST /sunshine/api/qr-pair` 预取扫码配对的预置 PIN，
+//! 官方版本模块生成 PIN 并**自动**提交给对端代理（`POST /peer/pin`，
+//! 免人工）；基地版先 `POST /peer/qr-pair` 预取扫码配对的预置 PIN，
 //! stage#1 由服务端自动消费、免提交免轮询。认证都是网络名/密钥
 //! （[`super::Creds`] 的字段语义，2026-12-18 改版后即网络凭据）。
 //!
@@ -82,7 +82,7 @@ pub struct Outcome {
 
 /// 跑完整配对。`ip` 是隧道内虚拟 IP，`http_port` 是 Sunshine 的 GameStream
 /// base（= 对端 WebUI 端口 − 1，控制端从发现服务反推得到，不固定 48989）。
-/// `web_base` 是对端**代理**根地址（`http://{ip}:48979/sunshine`，2026-12-18
+/// `web_base` 是对端**代理**根地址（`http://{ip}:48979/peer`，2026-12-18
 /// 改版后 Web UI 请求一律走代理，不再直连对端 Web UI）；
 /// `flavor` 决定 PIN 的送达方式（见 flavor 模块）。
 pub async fn pair(
@@ -421,11 +421,11 @@ async fn wait_for_pending(
     let deadline = Instant::now() + PENDING_TIMEOUT;
     loop {
         let resp = client
-            .get(format!("{web_base}/api/pin"))
+            .get(format!("{web_base}/peer/pin"))
             .basic_auth(&creds.username, Some(&creds.password))
             .send()
             .await
-            .with_context(|| format!("请求 {web_base}/api/pin 失败"))?;
+            .with_context(|| format!("请求 {web_base}/peer/pin 失败"))?;
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED
             || resp.status() == reqwest::StatusCode::FORBIDDEN
         {
@@ -470,7 +470,7 @@ async fn submit_pin(
     name: &str,
 ) -> Result<bool> {
     let resp = client
-        .post(format!("{web_base}/api/pin"))
+        .post(format!("{web_base}/peer/pin"))
         .basic_auth(&creds.username, Some(&creds.password))
         .timeout(STAGE1_TIMEOUT)
         .json(&serde_json::json!({

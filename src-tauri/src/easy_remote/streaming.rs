@@ -9,9 +9,9 @@
 //!   形式传给 `moonlight stream`（不写 Moonlight 的任何配置文件）。
 //!
 //! **2026-12-21 起 Sunshine 相关字段全部退役**（sunshine_webui_url / flavor /
-//! username / password）：本机 Sunshine 端口由 host_clipboard 直接读
-//! `sunshine\config\sunshine.conf`（第一真源），被控端设置页走 svc 回环分支
-//! （127.0.0.1:48979），对端的版本与端口由发现响应直发（见
+//! username / password）：本机 Sunshine 端口由 panel 原生的
+//! `sunshine::parse_sunshine_config_sync` 直接读 `sunshine\config\sunshine.conf`
+//! （第一真源），被控端设置页走 svc 回环分支（127.0.0.1:48979），对端的版本与端口由发现响应直发（见
 //! discovery::PeerSunshine 的 `port` + `base_port()`；`webui_url` 只剩旧对端
 //! 兼容用途，解析见 [`parse_webui_endpoint`]，版本枚举见
 //! [`sunshine_flavor`]）。本模块另保留 [`sunshine_flavor`] 枚举供配对分流用。
@@ -39,7 +39,8 @@ use std::path::PathBuf;
 ///
 /// **2026-12-21 起不再含 Sunshine 相关字段**（sunshine_webui_url / flavor /
 /// username / password 全部退役）：本机 Sunshine 的端口从
-/// `sunshine\config\sunshine.conf` 现读（host_clipboard），被控端设置页直接
+/// `sunshine\config\sunshine.conf` 现读（`sunshine::parse_sunshine_config_sync`），
+/// 被控端设置页直接
 /// 走 svc 回环分支（127.0.0.1:48979），本机 Sunshine 版本概念已随官方版
 /// 流程废弃。对端的版本与端口改由发现响应直发（见 discovery::PeerSunshine）。
 /// 旧 data.json 里遗留的 sunshine_* 键反序列化时被忽略，落盘保留无害。

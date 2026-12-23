@@ -139,7 +139,10 @@ async function onLogout() {
         被控端设置
       </RouterLink>
       <RouterLink to="/network" class="nav-item" :class="{ active: isActive('/network') }">
-        网络调试
+        网络管理
+      </RouterLink>
+      <RouterLink to="/logs" class="nav-item" :class="{ active: isActive('/logs') }">
+        日志管理
       </RouterLink>
     </nav>
 

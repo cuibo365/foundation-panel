@@ -256,11 +256,6 @@ fn main() {
             .plugin(tauri_plugin_os::init())
             .plugin(tauri_plugin_clipboard_manager::init())
             .plugin(tauri_plugin_process::init())
-            // 注册表值会写成 `"<exe>" --autostart`：开机拉起时带上这个标记
-            .plugin(tauri_plugin_autostart::init(
-                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-                Some(vec!["--autostart"]),
-            ))
             .plugin(tauri_plugin_shell::init())
     };
     let invoke_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -292,6 +287,7 @@ fn main() {
             commands::capture_screenshot,
             desktop_settings::get_desktop_settings,
             desktop_settings::save_desktop_settings,
+            desktop_settings::combined_auto_start_enabled,
             desktop_settings::load_toolbar_shortcut_status,
             desktop_settings::set_toolbar_shortcut_enabled,
             vdd::get_vdd_status,

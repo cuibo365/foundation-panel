@@ -290,6 +290,13 @@ pub fn is_combined_auto_start_enabled() -> bool {
     false
 }
 
+/// 托盘菜单「开机启动」的勾选态回读：组合语义（有受管 Sunshine 服务时看服务
+/// StartType，否则看 GUI Run 条目），与设置页同一状态源。
+#[tauri::command]
+pub fn combined_auto_start_enabled() -> bool {
+    is_combined_auto_start_enabled()
+}
+
 /// What the tray's start-up item changes: the SunshineService start type
 /// when this install has the service (the service also starts the panel),
 /// otherwise the panel's own Run entry, which starts Sunshine in user mode.

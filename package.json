@@ -27,7 +27,6 @@
   },
   "dependencies": {
     "@primeuix/themes": "^1.2.3",
-    "@tauri-apps/plugin-autostart": "2.0.0",
     "@tauri-apps/plugin-clipboard-manager": "2.3.0",
     "@tauri-apps/plugin-dialog": "2.8.3",
     "@tauri-apps/plugin-os": "2.3.0",

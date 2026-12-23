@@ -2,11 +2,6 @@ import { invoke } from '@tauri-apps/api/core'
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu'
 import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import {
-  disable as disableAutostart,
-  enable as enableAutostart,
-  isEnabled as isAutostartEnabled,
-} from '@tauri-apps/plugin-autostart'
 import pkg from '~/../package.json'
 
 const DEFAULT_TRAY_NAME = 'main'
@@ -99,57 +94,38 @@ export async function MenuItemExit(text: string) {
 }
 
 export async function MenuItemShow(text: string) {
+  // 动作由 Rust 侧 handle_tray_menu_event 的 "show" 分支处理：
+  // 主窗口隐藏在托盘时 WebView 可能被 mem_adaptive 释放，JS 的 Channel 回调会失效。
   return await MenuItem.new({
     id: 'show',
     text,
-    action: async () => {
-      await toggleVisibility()
-    },
   })
 }
 
 /**
  * 「开机启动」勾选项。
  *
- * 勾选状态每次都从插件回读（Windows 上是 `HKCU\...\Run` 里有没有本程序的项），
- * 不自己记一份，这样用户手动删了注册表项、或用别的工具关掉时，菜单还能对上。
- *
- * 点击后原生 check 项会自己翻转勾选，但失败时必须翻回去，所以这里显式
- * `setChecked` 一次目标值；失败则回读真实状态兜底。
+ * 状态源是 panel 的组合语义（Rust 命令 `combined_auto_start_enabled`）：
+ * 有受管 Sunshine 服务时看服务 StartType，否则看 panel 的 GUI Run 条目——
+ * 与设置页同一套状态。动作在 Rust 侧（handle_tray_menu_event 的 "autostart"
+ * 分支，原因同 MenuItemShow：WebView 被 mem_adaptive 释放后 JS 回调失效），
+ * 点击后原生 check 项自己翻转勾选。
  */
 export async function MenuItemAutostart(text: string) {
   let checked = false
   try {
-    checked = await isAutostartEnabled()
+    checked = await invoke<boolean>('combined_auto_start_enabled')
   }
   catch (error) {
-    // 插件不可用（非桌面端 / 插件没注册）时不要炸，按未勾选显示。
+    // 命令不可用时不要炸，按未勾选显示。
     console.warn('读取开机启动状态失败:', error)
   }
 
-  let item: CheckMenuItem | undefined
-  const created = await CheckMenuItem.new({
+  return await CheckMenuItem.new({
     id: 'autostart',
     text,
     checked,
-    action: async () => {
-      try {
-        const next = !(await isAutostartEnabled())
-        if (next)
-          await enableAutostart()
-        else
-          await disableAutostart()
-        await item?.setChecked(next)
-      }
-      catch (error) {
-        console.warn('切换开机启动失败:', error)
-        await item?.setChecked(await isAutostartEnabled().catch(() => false))
-      }
-    },
   })
-  // 先建再赋给闭包可见的变量：action 里要用到菜单项自身来纠正勾选状态。
-  item = created
-  return created
 }
 
 export async function setTrayMenu(labels?: TrayMenuLabels) {

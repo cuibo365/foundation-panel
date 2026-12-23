@@ -7,13 +7,13 @@
 //! 每台端口可以各自不同），不如让被控端自己把答案说出来：
 //!
 //! - 被控端在**固定端口**（默认 48979 = Sunshine 基口 48989 − 10）监听，
-//!   `GET /sunshine` 返回 `{installed, flavor, port}`，`port` 是
+//!   `GET /discover` 返回 `{installed, flavor, port}`，`port` 是
 //!   **GameStream 基口**（被控端直接读 `sunshine.conf` 现下发，2026-12-20
 //!   改版；旧版对端下发的是 Web UI 完整地址 `webui_url`，由控制端 −1 反推，
 //!   [`PeerSunshine::base_port`] 同时兼容两种）；
 //! - 控制端在配对 / 探测 / 串流前先查一次，**后续所有连接（含 mTLS 配对、
 //!   Moonlight 串流）全部直连真实端口**。配对所需的 Web UI 请求走被控端
-//!   同一端口的代理（`/sunshine/api/*`，svc 用 local-auth.token 认证本机
+//!   同一端口的代理（`/peer/*`，svc 用 local-auth.token 认证本机
 //!   Sunshine），**不再下发 Sunshine 账密**（2026-12-18 改版）。
 //!
 //! 控制端**必须**查到发现服务才继续：查不到视为「对端未运行 easy-remote
@@ -148,7 +148,7 @@ async fn fetch_peer_sunshine_hit(
         return Ok(None);
     }
     // 调用链上 host 已先经 split_host 剥离端口后缀，这里是裸 IP。
-    let url = format!("http://{host}:{}/sunshine", discovery_port());
+    let url = format!("http://{host}:{}/discover", discovery_port());
     // 虚拟网地址不走系统代理（与 pairing::http_client 同理：dev 环境的
     // HTTPS_PROXY 会把隧道 IP 塞给代理导致握手 RST）。3 秒覆盖虚拟网 RTT。
     let client = match reqwest::Client::builder()
@@ -235,7 +235,7 @@ pub async fn require_peer_sunshine(app: &AppHandle, host: &str) -> Result<PeerSu
     match fetch_peer_sunshine(app, host).await {
         Ok(Some(info)) => Ok(info),
         Ok(None) => Err(format!(
-            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/sunshine 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
+            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/discover 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
             discovery_port()
         )),
         Err(text) => Err(text),
@@ -243,7 +243,7 @@ pub async fn require_peer_sunshine(app: &AppHandle, host: &str) -> Result<PeerSu
 }
 
 /// 同 [`require_peer_sunshine`]，但同时返回查询时命中的网络凭据——
-/// 后续走对端代理（`/sunshine/api/*`）的请求直接复用它，不必再逐套试错。
+/// 后续走对端代理（`/peer/*`）的请求直接复用它，不必再逐套试错。
 pub async fn require_peer_sunshine_hit(
     app: &AppHandle,
     host: &str,
@@ -252,7 +252,7 @@ pub async fn require_peer_sunshine_hit(
     match fetch_peer_sunshine_hit(app, host).await {
         Ok(Some((info, creds))) => Ok((info, creds)),
         Ok(None) => Err(format!(
-            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/sunshine 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
+            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/discover 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
             discovery_port()
         )),
         Err(text) => Err(text),

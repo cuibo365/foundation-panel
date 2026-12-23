@@ -394,3 +394,66 @@ export async function getDirectConfig(): Promise<DirectConfig> {
 export async function setDirectConfig(config: DirectConfig) {
   return await invoke('set_direct_config', { config })
 }
+
+/* ------------------------------------------------------------------
+ * panel 自身（Rust 进程）日志查看
+ *
+ * 后端 logger.rs 是内存环形缓冲（最多 10000 条），同时落盘到
+ * `%LOCALAPPDATA%/Sunshine GUI/logs/panel.log`（5MB 滚动）。
+ * 这里调的是内存副本，不走文件——所以重启后历史日志就没了，
+ * 要看跨启动的历史得直接打开那个 panel.log 文件。
+ * ------------------------------------------------------------------ */
+
+/** 一条 panel 日志，字段对齐后端 `LogEntry`。 */
+export interface PanelLogEntry {
+  /** 固定 "panel"，预留多进程来源扩展。 */
+  source: string
+  /** 形如 "2026-12-23 11:35:12.123"。 */
+  timestamp: string
+  /** error / warn / info / debug / trace。 */
+  level: string
+  message: string
+  target?: string
+  file?: string
+  line?: number
+}
+
+/** 拉取 panel 当前内存里的全部日志（最多 10000 条，按时间正序）。 */
+export async function getPanelLogs(): Promise<PanelLogEntry[]> {
+  return await invoke<PanelLogEntry[]>('get_all_logs')
+}
+
+/** 清空 panel 内存日志缓冲和落盘文件。 */
+export async function clearPanelLogs(): Promise<void> {
+  return await invoke('clear_logs')
+}
+
+/* ------------------------------------------------------------------
+ * panel 日志级别（desktop-settings.json 的 logLevel 字段）
+ *
+ * 后端 DesktopSettings 是 camelCase，save_desktop_settings 是整对象回写——
+ * 改级别必须先 get 出当前全部字段、只覆盖 logLevel、再整体 save，
+ * 否则其它字段（autoStart / clipboardSyncEnabled 等）会被默认值覆盖。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 只取我们用到的字段。后端 DesktopSettings 字段很多，全量声明会拖慢迭代，
+ * 但 save 时必须把读到的原样带回去（见上面注释）。
+ */
+export interface DesktopSettings {
+  logLevel: string
+  [key: string]: unknown
+}
+
+/** 读出当前 desktop-settings（含 logLevel）。 */
+export async function getDesktopSettings(): Promise<DesktopSettings> {
+  return await invoke<DesktopSettings>('get_desktop_settings')
+}
+
+/**
+ * 整对象回写 desktop-settings。
+ * 调用方应该先 get、改完字段再 save，不要自己造一个新对象。
+ */
+export async function saveDesktopSettings(settings: DesktopSettings): Promise<void> {
+  await invoke('save_desktop_settings', { settings })
+}

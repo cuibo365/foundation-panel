@@ -1,16 +1,17 @@
 //! easy-remote 的直连客户端逻辑：从 easy-remote-client 文件级复制（方案 A），只保留直连模式。
 //! 组成：EasyTier RPC（core_rpc）、组网状态与心跳（client）、设备清单（devices）、
 //! 对端发现（discovery）、Sunshine 配对（pairing）、串流窗口（moonwin/streaming）、
-//! 剪贴板代理（host_clipboard）、实例基座（instance_base）。
+//! 实例基座（instance_base）。
 //! 下面的 #[tauri::command] 不在这里注册——panel 的 main.rs 挑选需要的注册。
 //! 注册表（远程注册表服务端）模式在源项目里已不存在，本模块天然只有直连路径。
+//!
+//! 历史备注：原 easy-remote-client 内嵌的「剪贴板 GUI 代理」host_clipboard 已随
+//! client 壳子一并弃用（2026-12-23），剪贴板职责回到 panel 原生的 `clipboard.rs`。
 
 pub mod client;
 pub mod core_rpc;
 pub mod devices;
 pub mod discovery;
-#[cfg(target_os = "windows")]
-pub mod host_clipboard;
 pub mod instance_base;
 pub mod moonwin;
 pub mod pairing;
