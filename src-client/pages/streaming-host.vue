@@ -16,6 +16,7 @@ const UI_EMBED_URL = 'http://127.0.0.1:48979/'
 <template>
   <div class="flex-1 min-h-0" style="background: var(--p-content-background)">
     <iframe
+      name="easy-remote"
       :src="UI_EMBED_URL"
       class="w-full h-full"
       style="border: 0; display: block"

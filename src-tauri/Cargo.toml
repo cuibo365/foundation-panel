@@ -1,6 +1,6 @@
 [package]
 name = "sunshine-gui"
-version = "0.0.0-dev"
+version = "2026.1204.62243"
 description = "A GUI for sunshine"
 authors = ["qiin2333"]
 license = "MIT"
@@ -26,16 +26,18 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(standalone_test)'] }
 # and does not add to the size of the executable; CI archives it.
 # Sources: panel-cargo-profiles
 [profile.release]
-# file and line tables in the PDB (not in the exe), so archived symbols resolve crash frames
-debug = "line-tables-only"
-# Fast daily release: thin LTO + 16 units links in about a minute where fat + 1
-# took ~10 (see easy-remote-client's note; same GUI-scale project). The shipped
-# tier keeps the original fat + 1 settings in profile.release-lto below; build
-# it for distribution when size matters. opt-level stays "s", no strip, panic
-# handling untouched: those decisions (panel-cargo-profiles) are kept.
-opt-level = "s"
-lto = "thin"
+# 出包速度优先档（2026-12-23）：bin 步从 4-5 分钟压到 1 分钟上下。
+# opt-level 1 + lto false：砍优化管线和链接期跨 crate 重优化这两大头；
+# panic=abort 少生成 unwind 表；debug=0 不写 PDB。
+# 代价：exe 变大（预计 45MB+）、运行性能低于 s/3——GUI 控制面无感。
+# 不开 incremental（用户指定）。交付小体积包走 release-lto（build.bat lto）。
+# strip 保持关闭（默认 false）：保留符号表，降低杀软对 unsigned exe 的误报概率
+# （2026-12-23 release exe 被火绒误删；stripped 无元数据 exe 是高危分类画像）。
+opt-level = 1
+lto = false
 codegen-units = 16
+panic = "abort"
+debug = 0
 
 # Delivery tier: the original shipped settings (fat LTO, one unit). Build with
 #   build.bat lto   (tauri build --profile release-lto)

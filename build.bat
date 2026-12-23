@@ -32,7 +32,8 @@ cd /d "%PANEL_ROOT%"
 
 echo == tool versions ==
 node --version || goto :fail
-npm --version || goto :fail
+rem  npm is npm.cmd: without "call" control transfers into it and never comes back
+call npm --version || goto :fail
 cargo --version || goto :fail
 rustc --version || goto :fail
 echo.
@@ -51,7 +52,7 @@ if /i "%~1"=="lto" (
   call npm run build -- --profile release-lto || goto :fail
   set "OUT_DIR=src-tauri\target\release-lto"
 ) else (
-  echo == npm run build: native plugins (cargo, release) + tauri build (vite + rust) ==
+  echo == npm run build: native plugins ^(cargo, release^) + tauri build ^(vite + rust^) ==
   echo    first full rust build takes a while, no progress output is normal.
   echo.
   call npm run build || goto :fail

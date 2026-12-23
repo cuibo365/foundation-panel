@@ -6281,7 +6281,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sunshine-gui"
-version = "0.0.0-dev"
+version = "2026.1204.62243"
 dependencies = [
  "aes 0.8.4",
  "alkaidlab-native-tool-plugin-api",
