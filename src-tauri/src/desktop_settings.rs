@@ -64,7 +64,7 @@ impl Default for DesktopSettings {
         Self {
             auto_start: true,
             start_minimized: true,
-            auto_start_sunshine: true,
+            auto_start_sunshine: false,
             file_mapping_menu_enabled: true,
             notifications: true,
             connection_notify: true,

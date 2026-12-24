@@ -8,8 +8,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::window::Color;
 
-/// The shell's dark boot colour (sunshine-frame.html), until a theme has been reported.
-const FIRST_RUN: (u8, u8, u8) = (0x13, 0x13, 0x18);
+/// Light surface, matching what the light-theme page actually paints (the value the
+/// old shell reported on light-theme machines). Was a dark boot colour (0x13,0x13,0x18):
+/// the new UI never reports a theme, so machines without a stored value showed that
+/// dark colour through the page's transparent areas (2026-12-24 黑背景问题).
+const FIRST_RUN: (u8, u8, u8) = (0xf6, 0xf6, 0xff);
 
 static LAST_STORED: Mutex<Option<(u8, u8, u8)>> = Mutex::new(None);
 

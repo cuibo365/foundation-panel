@@ -82,8 +82,9 @@ pub struct Outcome {
 
 /// 跑完整配对。`ip` 是隧道内虚拟 IP，`http_port` 是 Sunshine 的 GameStream
 /// base（= 对端 WebUI 端口 − 1，控制端从发现服务反推得到，不固定 48989）。
-/// `web_base` 是对端**代理**根地址（`http://{ip}:48979/peer`，2026-12-18
-/// 改版后 Web UI 请求一律走代理，不再直连对端 Web UI）；
+/// `web_base` 是对端发现端口根地址（`http://{ip}:48979`；请求侧按
+/// `/peer/qr-pair`、`/peer/pin` 拼接，2026-12-18 改版后 Web UI 请求一律走
+/// 代理，不再直连对端 Web UI）；
 /// `flavor` 决定 PIN 的送达方式（见 flavor 模块）。
 pub async fn pair(
     ip: &str,

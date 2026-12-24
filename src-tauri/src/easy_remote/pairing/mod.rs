@@ -220,7 +220,7 @@ pub async fn pair_host(
     // 所有 Web UI 请求走对端发现端口的代理（svc 用 local-auth.token 认证
     // 本机 Sunshine），不再直连对端 Web UI。scheme 恒 http（发现服务本身
     // 是明文 HTTP），网络凭据已在发现查询里验证过。
-    let base = format!("http://{host}:{}/peer", crate::easy_remote::discovery::discovery_port());
+    let base = format!("http://{host}:{}", crate::easy_remote::discovery::discovery_port());
     let nv_addr = format!("{host}:{http_port}");
     log_line(&format!(
         "发现服务：对端串流 base={nv_addr}（版本={}），Web UI 请求走代理 {base}",

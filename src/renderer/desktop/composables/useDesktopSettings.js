@@ -7,7 +7,7 @@ export const DESKTOP_SETTINGS_UPDATED = 'desktop-settings-updated'
 export const defaultDesktopSettings = {
   autoStart: true,
   startMinimized: true,
-  autoStartSunshine: true,
+  autoStartSunshine: false,
   notifications: true,
   connectionNotify: true,
   updateNotify: true,

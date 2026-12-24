@@ -34,11 +34,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(standalone_test)'] }
 # strip 保持关闭（默认 false）：保留符号表，降低杀软对 unsigned exe 的误报概率
 # （2026-12-23 release exe 被火绒误删；stripped 无元数据 exe 是高危分类画像）。
 # （2026-12-23 release exe 被火绒误删；stripped 无元数据 exe 是高危分类画像）。
-# 火绒二分实验定案（2026-12-24）：opt-level 是火绒 Backdoor/Agent.oi 误报的触发项，
+# 火绒二分实验定案（2026-12-24）：opt-level 1 是火绒 Backdoor/Agent.oi 误报的触发项，
 # 单项换入即删、换出即放；子系统/panic/cgu/断言/溢出检查五项全部排除。
-# 实测：0 放行、1 必删、3 必删（都未实测到放行）。定案出包用 opt-level = 0：
-# 零优化，exe 接近 debug 体积；GUI 控制面热路径在 Sunshine/Moonlight，可接受，
-# 编译耗时与 1 几乎相同不受影响。若日后建立信誉（申诉加白）可再试 3。
+# 实测记录：0 主动测试放行；1 必删；3 未做主动 AV 测试（构建后未被删除，但因编译
+# 明显变慢放弃）。定案出包用 opt-level = 0：编译耗时不受影响。日后若走火绒申诉
+# 加白建立信誉，可再评估 3（运行性能最优，但编译慢）。
 opt-level = 0
 lto = false
 codegen-units = 16
