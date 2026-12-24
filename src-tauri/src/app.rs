@@ -221,6 +221,16 @@ pub fn setup_application(app: &mut App) -> Result<(), Box<dyn std::error::Error>
     if let Some(guard) = touch_keyboard_guard {
         app.manage(guard);
     }
+    // easy-remote 直连逻辑的启动项（复制自 easy-remote-client 的 setup，只保留直连模式）：
+    // 组网状态心跳（未登录时循环内部空转等待，无条件调用安全）+ 基地版 Sunshine 的
+    // 剪贴板代理（前置条件不满足时内部静默退出）。被控端发现服务不在 GUI 里：它已在
+    // easy-remote-svc（系统服务）里跑，本进程只保留查询对端的那一半（discovery.rs）。
+    {
+        let client = std::sync::Arc::clone(&crate::easy_remote::client::CLIENT);
+        client.spawn_sync(app.handle().clone());
+    }
+    // 剪贴板用户会话代理由 panel 原生的 `clipboard::auto_start` 承担（desktop_settings.clipboard_sync_enabled 门控）；
+    // 旧 easy-remote-client 内嵌的 host_clipboard 已随 client 壳子一并弃用（2026-12-23）。
     app.manage(tasks);
 
     Ok(())

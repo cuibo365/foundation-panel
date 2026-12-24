@@ -43,7 +43,7 @@ pub(crate) fn arm_release_suppression() {}
 mod vdd_confirmation;
 
 pub use actions::{cleanup_prevent_sleep, dispatch_notify_action, handle_tray_menu_event};
-use menu::{build_tray_menu, tray_status_label};
+use menu::tray_status_label;
 #[cfg(test)]
 use menu::{compact_menu_text, tray_notification_label};
 
@@ -53,7 +53,7 @@ pub(crate) fn default_window_icon_path() -> Result<std::path::PathBuf, String> {
 }
 
 // 托盘图标 ID
-const TRAY_ID: &str = "main-tray";
+const TRAY_ID: &str = "main";
 
 // 防止睡眠状态管理
 static PREVENT_SLEEP_STATE: Mutex<bool> = Mutex::new(false);
@@ -837,20 +837,19 @@ fn build_owned_system_tray<R: Runtime + 'static>(app: &AppHandle<R>) -> tauri::R
     let tray_icon = icons::load_initial_tray_icon(app);
     // The icon carries the native menu only when the menu window cannot show (popup_input.rs `wants_native`): while the window starts, the icon has none and a menu asked for waits for the window. A menu that
     // is attached makes Windows show it on a right click by itself, which is what the person saw as the menu "falling back".
-    let native = popup_input::use_native_menu();
-
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon)
         .tooltip(tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_tray_menu_event(app, event.id().as_ref()))
         // what each gesture does is the person's choice (tray_prefs.rs, 个性化): popup_input.rs
         .on_tray_icon_event(|_tray, event| popup_input::on_icon_event(event));
-    if native {
-        builder = builder.menu(&build_tray_menu(app)?);
-    }
     builder.build(app)?;
-    popup_input::note_native_attached(native);
+    // 前端已换成 easy-remote-client（src-client）：托盘菜单由 client 的 tray.ts
+    // 启动时挂上（TrayIcon("main")）。Rust 不再构建/挂原生菜单——否则状态机
+    // 每次刷新都会把 client 菜单顶掉。但必须向 popup_input 声明「图标上挂着
+    // 原生菜单」：右键时系统自己弹 client 菜单，而不是去开已退役的 ctxmenu 菜单窗。
+    popup_input::note_native_attached(true);
     // A touch long-press on the icon arrives as WM_CONTEXTMENU, which tray-icon does not emit:
     // translate it into the right-click path the menu window already handles.
     #[cfg(target_os = "windows")]
@@ -1431,34 +1430,28 @@ fn switch_tray_locale<R: Runtime>(app: &AppHandle<R>, locale: &str) {
     }
 }
 
-/// 重建托盘菜单（语言切换后调用）
+/// 托盘 tooltip 的状态刷新（原「重建托盘菜单」的残留职责）。
+///
+/// 前端已换成 easy-remote-client：托盘菜单由 client 的 tray.ts 启动时挂上
+/// （TrayIcon("main")），Rust 不再构建/挂原生菜单——历史上状态机每次刷新
+/// 都 set_menu(panel 旧菜单)，把 client 菜单顶掉（「偶尔看到旧菜单」的拉锯
+/// 就是这个）。tooltip 仍随连接状态刷新。
 fn rebuild_tray_menu<R: Runtime>(app: &AppHandle<R>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        match build_tray_menu(app) {
-            Ok(menu) => {
-                // while the menu window shows the menus, the icon has no native menu (it would open on a right click by itself)
-                if popup_input::use_native_menu() {
-                    if let Err(e) = tray.set_menu(Some(menu)) {
-                        error!("❌ 重建托盘菜单失败: {}", e);
-                    }
-                }
-                // 更新 tooltip
-                let tooltip = {
-                    let runtime = TRAY_RUNTIME_STATE.lock().unwrap();
-                    if runtime.connection == CoreConnectionState::Connected {
-                        runtime
-                            .tray_state
-                            .as_ref()
-                            .map(tray_tooltip_from_state)
-                            .unwrap_or_else(|| default_tray_tooltip().to_string())
-                    } else {
-                        tray_status_label(get_tray_strings(), None, runtime.connection)
-                    }
-                };
-                let _ = tray.set_tooltip(Some(tooltip));
+        // 更新 tooltip
+        let tooltip = {
+            let runtime = TRAY_RUNTIME_STATE.lock().unwrap();
+            if runtime.connection == CoreConnectionState::Connected {
+                runtime
+                    .tray_state
+                    .as_ref()
+                    .map(tray_tooltip_from_state)
+                    .unwrap_or_else(|| default_tray_tooltip().to_string())
+            } else {
+                tray_status_label(get_tray_strings(), None, runtime.connection)
             }
-            Err(e) => error!("❌ 构建托盘菜单失败: {}", e),
-        }
+        };
+        let _ = tray.set_tooltip(Some(tooltip));
     }
     // a menu of the popup that is on screen shows the new state
     popup_input::push_state_if_open();

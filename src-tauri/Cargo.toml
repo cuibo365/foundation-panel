@@ -1,6 +1,6 @@
 [package]
 name = "sunshine-gui"
-version = "0.0.0-dev"
+version = "2026.1204.62243"
 description = "A GUI for sunshine"
 authors = ["qiin2333"]
 license = "MIT"
@@ -26,11 +26,59 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(standalone_test)'] }
 # and does not add to the size of the executable; CI archives it.
 # Sources: panel-cargo-profiles
 [profile.release]
-# file and line tables in the PDB (not in the exe), so archived symbols resolve crash frames, also inlined ones under fat LTO
-debug = "line-tables-only"
-opt-level = "s"
+# 出包速度优先档（2026-12-23）：bin 步从 4-5 分钟压到 1 分钟上下。
+# opt-level 1 + lto false：砍优化管线和链接期跨 crate 重优化这两大头；
+# panic=abort 少生成 unwind 表；debug=0 不写 PDB。
+# 代价：exe 变大（预计 45MB+）、运行性能低于 s/3——GUI 控制面无感。
+# 不开 incremental（用户指定）。交付小体积包走 release-lto（build.bat lto）。
+# strip 保持关闭（默认 false）：保留符号表，降低杀软对 unsigned exe 的误报概率
+# （2026-12-23 release exe 被火绒误删；stripped 无元数据 exe 是高危分类画像）。
+# （2026-12-23 release exe 被火绒误删；stripped 无元数据 exe 是高危分类画像）。
+# 火绒二分实验定案（2026-12-24）：opt-level 1 是火绒 Backdoor/Agent.oi 误报的触发项，
+# 单项换入即删、换出即放；子系统/panic/cgu/断言/溢出检查五项全部排除。
+# 实测记录：0 主动测试放行；1 必删；3 未做主动 AV 测试（构建后未被删除，但因编译
+# 明显变慢放弃）。定案出包用 opt-level = 0：编译耗时不受影响。日后若走火绒申诉
+# 加白建立信誉，可再评估 3（运行性能最优，但编译慢）。
+opt-level = 0
+lto = false
+codegen-units = 16
+panic = "abort"
+debug = 0
+
+# Delivery tier: the original shipped settings (fat LTO, one unit). Build with
+#   build.bat lto   (tauri build --profile release-lto)
+# Output lands in target\release-lto\, separate incremental cache, release stays warm.
+[profile.release-lto]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# No breakpoints are needed in day-to-day dev (debugging is log-driven): skip
+# debug info entirely like rayburst's dev profile. opt-level stays 0: optimisation
+# passes were the dominant cost of the 231s bin rebuild (cargo-timings 2026-12-22)
+# and dev builds are for debugging anyway. The shipped release profile is untouched.
+# Trade-off: panic backtraces resolve to addresses only, no source lines.
+# Sources: panel-cargo-dev-profile
+[profile.dev]
+debug = false
+opt-level = 0
+
+# The windows crates are machine-generated Win32 bindings (windows 0.59/0.61/0.62,
+# windows-sys x5, windows-core x3 in the lockfile); debugging them is useless and
+# the debuginfo costs several hundred MB in target. Same trick as easytier-proto
+# in easy-remote-client.
+[profile.dev.package.windows]
+debug = false
+[profile.dev.package.windows-sys]
+debug = false
+[profile.dev.package.windows-core]
+debug = false
+
+# Same trick for the vendored proto crate: it is almost all generated code
+# (prost/pbjson output), the debuginfo is useless and costs several hundred MB
+# in target. Same override as easy-remote-client's workspace Cargo.toml.
+[profile.dev.package.easytier-proto]
+debug = false
 
 # CI tests only. The shipped binary above keeps size optimisation and whole-program LTO; tests
 # do not need either (the 2026-11-22 run spent 11 min 34 s compiling and 11 s running 768 tests).
@@ -62,6 +110,12 @@ tauri-plugin-notification = "2.7.0"
 tauri-plugin-fs = "2.7.1"
 tauri-plugin-single-instance = "2.5.4"
 tauri-plugin-global-shortcut = "2.4.1"
+# easy-remote 前端（src-client）用到的插件，与 easy-remote-client/src-tauri 保持一致
+# 用 = 精确钉死 minor 版本，与 npm 侧 @tauri-apps/plugin-* 对齐，避免版本 mismatch 警告
+tauri-plugin-shell = "=2.3.6"
+tauri-plugin-process = "=2.3.1"
+tauri-plugin-clipboard-manager = "=2.3.3"
+tauri-plugin-os = "=2.3.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 once_cell = "1.21.3"
@@ -75,7 +129,7 @@ regex = "1.11.3"
 fancy-regex = "0.14"
 flate2 = "1.1"
 base64 = "0.22.1"
-rcgen = "0.13"
+rcgen = "0.14"
 chrono = { version = "0.4.43", features = ["serde"] }
 url = "2.5.8"
 dirs = "6.0"
@@ -87,11 +141,34 @@ raw-window-handle = "0.6"
 xcap = "0.7"
 clipboard-rs = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3.27"
 alkaidlab-native-tool-plugin-api = { path = "../native-plugins/plugin-api" }
 object = { version = "0.40", default-features = false, features = ["read_core", "pe", "std"] }
+
+# --- easy-remote 直连客户端逻辑（文件级复制自 easy-remote-client，见 src/easy_remote/）---
+# 只依赖 proto（类型 + RPC client stub）。组网本体在 easytier-core.exe 里，由
+# easy-remote-svc 托管；本进程通过 TCP RPC 连 127.0.0.1:16888。
+# json-rpc feature 必须开：tauri command 的参数/返回值是 proto 生成的结构，
+# 它们的 Serialize/Deserialize 由 pbjson 生成、只在 json-rpc feature 下编译。
+easytier-proto = { path = "../../easy-remote/easy-remote-client/crates/easytier-proto", default-features = false, features = ["api", "json-rpc"] }
+# core_rpc.rs 自己拼 RpcPacket/RpcRequest/RpcResponse 并处理 Handler 的 Bytes。
+prost = "0.14.4"
+anyhow = "1.0"
+dashmap = "6.2.1"
+async-trait = "0.1.92"
+rand = "0.8.8"
+# client/mod.rs 的 RPC 连接前装 crypto provider（ring）。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# 配对握手（pairing/handshake.rs）：NvHTTP 要 RSA 签名/验签、AES-128-ECB、X.509 解析。
+# 全 RustCrypto 纯 Rust 实现，不引入 openssl 或 C 依赖。
+rsa = { version = "0.9", features = ["pem"] }
+aes = "0.8"
+x509-parser = "0.18"
+time = "0.3"
+# 备注：原 easy-remote-client 内嵌的 host_clipboard 已弃用（2026-12-23），
+# 其专用的 winapi 依赖（DIB 转 BMP）一并摘除；moonwin.rs 用上面已有的 windows crate。
 
 [features]
 # by default Tauri runs in production mode

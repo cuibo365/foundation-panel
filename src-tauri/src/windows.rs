@@ -22,7 +22,7 @@ struct ToolWindowMoveSave {
 static TOOL_WINDOW_MOVE_SAVE: LazyLock<Mutex<ToolWindowMoveSave>> =
     LazyLock::new(|| Mutex::new(ToolWindowMoveSave::default()));
 
-const MAIN_WINDOW_ID: &str = "main";
+pub(crate) const MAIN_WINDOW_ID: &str = "main";
 const DESKTOP_WINDOW_ID: &str = "desktop";
 const TOOL_WINDOW_ID: &str = "tool_window";
 #[cfg(debug_assertions)]
@@ -679,7 +679,7 @@ fn create_main_window_once<R: Runtime>(
     let builder = crate::webview_env::adopt(tauri::WebviewWindowBuilder::new(
         app,
         MAIN_WINDOW_ID,
-        tauri::WebviewUrl::App("sunshine-frame.html".into()),
+        tauri::WebviewUrl::App("index.html".into()),
     ))
     .title("Sunshine Control Panel")
     .inner_size(1280.0, 800.0)
@@ -687,11 +687,10 @@ fn create_main_window_once<R: Runtime>(
     let builder = if test_offscreen() { builder.position(6000.0, 100.0) } else { builder.center() };
     let window = builder
     .background_color(surface::startup_color())
-    .decorations(false)
-    // DWM clips the native window to rounded corners. Keeping WebView2
-    // opaque avoids stale transparent composition surfaces after restore.
-    .transparent(false)
-    .shadow(false)
+    // 前端已换成 easy-remote-client（src-client），它没有自绘标题栏壳
+    // （原 panel 前端的 RemoteShell caption 已随旧前端退役），
+    // 无边框会让窗口既不能拖也没有最小化/关闭按钮 → 用系统标题栏，与 client 一致
+    .decorations(true)
     .visible(false)
     .disable_drag_drop_handler()
     .initialization_script(initialization_script)
@@ -1126,10 +1125,13 @@ unsafe fn harden_browser_surface(
                             "undo",
                             "redo",
                         ];
-                        if !KEEP.contains(&name.as_str()) {
-                            removed.push(name);
-                            items.RemoveValueAtIndex(index)?;
+                        // dev 构建保留全部右键菜单（「检查」等开发者入口；
+                        // F12 已在 debug 放行，见 settings3 的注释）。release 照旧过滤。
+                        if cfg!(debug_assertions) || KEEP.contains(&name.as_str()) {
+                            continue;
                         }
+                        removed.push(name);
+                        items.RemoveValueAtIndex(index)?;
                     }
                     log::debug!("[traces] context menu: removed {removed:?}");
                 }

@@ -444,10 +444,6 @@ fn reconcile<R: Runtime>(window: &WebviewWindow<R>, panel: &Panel) {
 
 #[cfg(target_os = "windows")]
 fn apply_render<R: Runtime>(window: &WebviewWindow<R>, panel: Panel, revision: u64, suspend: bool) {
-    use webview2_com::{
-        Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
-    };
-    use wv2_windows_core::Interface;
     let failed = panel.clone();
     let result = window.with_webview(move |webview| unsafe {
         if !panel.state.lock().unwrap().current(revision) {
@@ -464,37 +460,18 @@ fn apply_render<R: Runtime>(window: &WebviewWindow<R>, panel: Panel, revision: u
             set_memory_target(&controller, false);
             return;
         }
-        let core = controller
-            .CoreWebView2()
-            .and_then(|core| core.cast::<ICoreWebView2_3>());
-        // Hidden: let the engine drop caches it can rebuild (restored to Normal when shown).
-        set_memory_target(&controller, true);
-        let callback_panel = panel.clone();
-        let callback_controller = controller.clone();
-        let completed = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
-            let succeeded = result.is_ok() && suspended;
-            let current = callback_panel
-                .state
-                .lock()
-                .unwrap()
-                .suspend_completed(revision);
-            if current && !succeeded {
-                let _ = callback_controller.SetIsVisible(true);
-                set_memory_target(&callback_controller, false);
-            }
-            Ok(())
-        }));
-        let result = controller
-            .SetIsVisible(false)
-            .and_then(|_| core)
-            .and_then(|core| core.TrySuspend(&completed));
-        if let Err(error) = result {
-            if panel.state.lock().unwrap().suspend_completed(revision) {
-                let _ = controller.SetIsVisible(true);
-                set_memory_target(&controller, false);
-            }
-            log::warn!("WebView suspension failed: {error}");
+        // Hidden: rendering stops, but the renderer process and the page state stay
+        // alive. No TrySuspend: a suspended renderer can be dropped by the engine or
+        // the OS, and the page then reloads on restore — seen as the side nav
+        // collapsing again and an embedded iframe loading again after every
+        // minimize/restore cycle (2026-12-23; even after the MemoryUsageTargetLevel
+        // mixing was fixed, suspension kept the reload risk, so it went entirely).
+        if let Err(error) = controller.SetIsVisible(false) {
+            log::warn!("WebView hide failed: {error}");
         }
+        // Nothing to wait for: the state machine goes straight to Background
+        // (mem_adaptive's sleeping check requires the Background phase).
+        panel.state.lock().unwrap().suspend_completed(revision);
     });
     if let Err(error) = result {
         if suspend {

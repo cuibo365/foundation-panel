@@ -64,7 +64,7 @@ impl Default for DesktopSettings {
         Self {
             auto_start: true,
             start_minimized: true,
-            auto_start_sunshine: true,
+            auto_start_sunshine: false,
             file_mapping_menu_enabled: true,
             notifications: true,
             connection_notify: true,
@@ -303,6 +303,13 @@ pub fn is_combined_auto_start_enabled() -> bool {
 #[cfg(not(target_os = "windows"))]
 pub fn is_combined_auto_start_enabled() -> bool {
     false
+}
+
+/// 托盘菜单「开机启动」的勾选态回读：组合语义（有受管 Sunshine 服务时看服务
+/// StartType，否则看 GUI Run 条目），与设置页同一状态源。
+#[tauri::command]
+pub fn combined_auto_start_enabled() -> bool {
+    is_combined_auto_start_enabled()
 }
 
 /// What the tray's start-up item changes: the SunshineService start type

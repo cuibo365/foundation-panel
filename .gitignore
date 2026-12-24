@@ -2,6 +2,11 @@ node_modules
 dist
 build
 
+# packages/ 提交进库（本地 lib，保证 fresh clone 后 npm install 可用）：
+# - node_modules 由上面全局规则排除
+# - dist 显式重新纳入（lib 的 main/exports 指向 ./dist/*，不提交则克隆后装不上）
+!packages/easytier-frontend-lib/dist/
+
 .vscode
 .idea
 

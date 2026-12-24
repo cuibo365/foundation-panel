@@ -30,6 +30,40 @@ pub fn handle_tray_menu_event<R: Runtime + 'static>(app: &AppHandle<R>, menu_id:
     }
     let s = get_tray_strings();
     match menu_id {
+        // 以下两项是 easy-remote-client 前端托盘菜单（src-client/composables/tray.ts）的菜单项：
+        // item 只在 JS 里建（显示用），动作放在 Rust 处理——主窗口隐藏在托盘时 WebView 可能被
+        // mem_adaptive 释放/挂起，JS 的 IPC Channel 回调会失效（表现即「菜单能弹、点了没反应」），
+        // Rust 响应菜单事件不依赖 WebView 存活。注意不要再给这两个 id 加回 JS action，会双重触发。
+        "show" => {
+            if let Some(window) = app.get_webview_window(crate::windows::MAIN_WINDOW_ID) {
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                } else if window.is_visible().unwrap_or(false) {
+                    let _ = window.hide();
+                } else {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        }
+        "autostart" => {
+            // 走 panel 自研的组合语义（desktop_settings）：有受管 Sunshine 服务时改服务
+            // StartType，没有时写/删 GUI Run 条目——与设置页同一套状态。不再用
+            // tauri_plugin_autostart 的独立 Run 条目（那是 client 语义，与 panel 互相打架）。
+            // acknowledged=true：菜单里点开关即是明确意图，开机不可达的确认不必弹窗。
+            let enabled = crate::desktop_settings::is_combined_auto_start_enabled();
+            if let Err(error) =
+                crate::desktop_settings::set_combined_auto_start_enabled(!enabled, true)
+            {
+                warn!(
+                    "tray: 开机启动切换失败（当前 {}）: {}",
+                    if enabled { "开" } else { "关" },
+                    error
+                );
+            }
+        }
         "open_main_panel" => open_main_panel_from_tray(app, "menu"),
         "connect_device" => open_connect_dialog(app, "pair"),
         "download_client" => open_connect_dialog(app, "install"),

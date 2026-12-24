@@ -24,6 +24,17 @@ const uiAliases = Object.entries(uiExports).filter(([, target]) => typeof target
 })
 console.info(`[foundation-ui] ${foundationUi}`)
 
+// foundation-ui (the pinned tarball) declares @material/material-color-utilities ^0.4.0,
+// whose role methods (secondary, tertiary, ...) are instance methods; the root package
+// pins ^0.2.7, where they are static-only, so `colors[role]?.()` inside foundation-ui's
+// theme.js returns undefined and the theme crashes in argbFromHex. npm installs the
+// matching 0.4.0 nested under foundation-ui, but the dev pre-bundler serves every bare
+// import of the package from the root copy's chunk (the same trick the linked-checkout
+// dev flow avoids by resolving from outside node_modules). Alias the nested copy for
+// both dev and build; panel's own usage (QuantizerCelebi, Score, TonalPalette,
+// argbFromHex, hexFromArgb, themeFromSourceColor) is identical in 0.4.0.
+const mcuNested = resolve(foundationUi, 'node_modules/@material/material-color-utilities/index.js')
+
 const rendererSrcPath = join(__dirname, 'src', 'renderer')
 
 // The desktop language files other than English and Chinese are read one at a time when their language is chosen. Written out whole, a file
@@ -86,6 +97,16 @@ export default defineConfig(() => ({
   },
   envPrefix: ['VITE_', 'TAURI_'],
   open: false,
+  // The tarball install puts foundation-ui inside node_modules, so the dev-only
+  // dependency pre-bundler crawls its source and hits the `?worker&inline`
+  // import in pictureRead.js: rolldown passes the query string to the file
+  // system on Windows (os error 123). Upstream avoids this by linking a
+  // sibling checkout outside node_modules, which Vite treats as source and
+  // never pre-bundles. Excluding it is equivalent for dev: foundation-ui is
+  // plain ESM and loads fine unbundled. Sources: panel-vite-optimize-deps.
+  optimizeDeps: {
+    exclude: ['foundation-ui'],
+  },
   build: {
     outDir: join(__dirname, 'dist'),
     emptyOutDir: true,
@@ -137,6 +158,7 @@ export default defineConfig(() => ({
     // Resolve every shared module from the same source; Vue stays a single copy.
     dedupe: ['vue'],
     alias: [
+      ...(existsSync(mcuNested) ? [{ find: /^@material\/material-color-utilities$/, replacement: mcuNested }] : []),
       ...uiAliases,
       { find: /^foundation-ui\/(.*)$/, replacement: join(foundationUi, 'src/$1') },
       // every call to the host goes through this import: the timed one (src/renderer/tauri-core-timed.js) gives the package back with a timed invoke
