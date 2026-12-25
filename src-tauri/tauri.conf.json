@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Sunshine GUI",
+  "productName": "easy-remote-client",
   "version": "2026.1204.62243",
-  "identifier": "com.212333.app",
+  "identifier": "com.212333.app.cuibo",
   "build": {
     "beforeDevCommand": "npm run dev:client",
     "devUrl": "http://127.0.0.1:1420",

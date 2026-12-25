@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod instance_base;
 pub mod moonwin;
 pub mod pairing;
+pub mod runtime;
 pub mod streaming;
 
 use std::collections::HashMap;
@@ -321,14 +322,42 @@ pub(crate) struct ClientPeer {
     /// 对端 peer id。设备详情页的「设备 ID」用它显示（直连模式 device_id 就是
     /// 虚拟 IP，不适合给人看）。
     peer_id: u32,
+    /// 探测出的物理直连地址（局域网 IPv4）。探测成功才有值；没探到 = None。
+    ///
+    /// 2026-12-25：从 runtime 内存快照取，挂在这里让**物理 IP 跟着设备数据
+    /// 一起走**——前端设备条目直接带它，详情页不用另建一份状态，也就不会出现
+    /// 「上一台设备的 IP 显示在当前设备上」的串台（那是前端组件复用 + 裸 ref
+    /// 不跟设备绑定造成的）。
+    ///
+    /// 取的是**上一轮探测**的结果：探测在本命令返回之后才异步发生（见
+    /// `discovery_scheduler`），所以这轮拿到的值滞后一拍——但它始终是**这台
+    /// 设备自己的**值，不会串到别台上。
+    physical_ip: Option<String>,
+    /// 上一轮 discover 的终态（`PortState::as_str()`：ok / not_running /
+    /// not_installed / unreachable）。
+    ///
+    /// 2026-12-25 拍板：**PC 设备的「在线」= discover Ok**——被控端 Sunshine
+    /// 在跑、可控制才算在线；NotRunning / NotInstalled / Unreachable 一律
+    /// 离线（设备活着但控制不了，对用户等同离线）。移动端没有发现服务
+    /// （discovery_scheduler 跳过它们），前端对移动端保持路由表判据，不读
+    /// 这个字段。
+    ///
+    /// 条目不在 runtime 内存里（还没跑过 discover）按 Unreachable 处理，
+    /// 语义即「未探测 = 未知 = 离线」。
+    port_state: String,
 }
 
 /// 当前实例路由表里可达的对端。
 ///
 /// 未登录、没套用配置、RPC 还没连上时后端会直接报错，前端按「谁都连不上」处理即可，
 /// 不用为这些状态单独造一份返回值。
+///
+/// `app` 由 Tauri 注入（前端不传），供发现调度器在后台发起 discover。
 #[tauri::command]
-pub(crate) async fn client_peers(instance_id: String) -> Result<Vec<ClientPeer>, String> {
+pub(crate) async fn client_peers(
+    app: tauri::AppHandle,
+    instance_id: String,
+) -> Result<Vec<ClientPeer>, String> {
     let id = parse_instance_id(&instance_id)?;
     let rpc = core_rpc().await?;
     let resp = rpc
@@ -428,6 +457,16 @@ pub(crate) async fn client_peers(instance_id: String) -> Result<Vec<ClientPeer>,
             // 同一条路由条目（协议里的 Route.peer_id）。两者都随路由表同步过来。
             let version = route.version.clone();
             let peer_id = route.peer_id;
+            // runtime 内存快照：key 与调度器写入时**同源**（都是 peer.virtual_ip
+            // 原值，裸 IP），所以这里直接查即可。必须在构造结构体**之前**读：
+            // 字段构造会把 virtual_ip move 走，之后再借就 E0382。
+            let snapshot = crate::easy_remote::runtime::snapshot(&virtual_ip);
+            // port_state 是 Copy，先用 as_ref() 取走不影响后面 move physical_ip。
+            let port_state = snapshot
+                .as_ref()
+                .map(|s| s.port_state.as_str().to_string())
+                .unwrap_or_else(|| crate::easy_remote::runtime::PortState::Unreachable.as_str().to_string());
+            let physical_ip = snapshot.and_then(|snapshot| snapshot.physical_ip);
             Some(ClientPeer {
                 virtual_ip,
                 hostname: route.hostname,
@@ -441,6 +480,8 @@ pub(crate) async fn client_peers(instance_id: String) -> Result<Vec<ClientPeer>,
                 protocol: conn.map(|(protocol, _)| protocol.clone()).unwrap_or_default(),
                 latency_ms,
                 relay_ok,
+                physical_ip,
+                port_state,
             })
         })
         .collect();
@@ -451,7 +492,137 @@ pub(crate) async fn client_peers(instance_id: String) -> Result<Vec<ClientPeer>,
     // 这里只有写盘才碰磁盘，且仅在成员/名字/版本变化时发生，正常情况下就是
     // 一次内存比对，不会拖慢这轮轮询。
     devices::record(&peers);
+    // 发现调度器：为可通设备补齐 Sunshine 端口 + 局域网 IP 缓存（discover
+    // 不阻塞本轮轮询，后台执行）。详见 `discovery_scheduler`。
+    discovery_scheduler(&app, &peers);
     Ok(peers)
+}
+
+// ---------------------------------------------------------------------------
+// 发现调度器：discover 轮询 + 物理 IP 探测
+//
+// 设计（2026-12-24 用户拍板）：
+// - **discover 每 5s 无条件调用**，无快慢通道、无退避表。503 / 超时都只是
+//   「本轮这个端口状态不好」，下一轮照发——路由表说它在线，就得持续确认。
+// - **物理 IP 探测**挂在同一个 5s 循环上（不另起任务），按设备自己的
+//   `next_probe_at` 节拍走，失败按 5→10→…→600s 指数退避。
+// - 全部状态在**进程内存**里（`runtime` 模块），不落盘：这些是每轮重算的
+//   运行时事实，落盘只会读到过期快照。
+// ---------------------------------------------------------------------------
+
+/// 版本串里是否带移动端 OS 标记（与前端 `isMobileVersion` 同口径）。
+///
+/// 移动端构建把 OS 拼在版本号尾部（`2.6.4-android`），按非字母数字切
+/// 开后任一 token 以 android / ios / harmony 开头即视为移动端。移动端
+/// 只是虚拟网成员，**没有 easy-remote-svc 宿主**（发现服务），契约里
+/// 就不存在 discover——调度器据此跳过，免得每 5s 一轮注定失败的请求
+/// 和恒 Unreachable 的误导状态。版本串取不到时按 PC 参与发现（与前端
+/// `platformFromVersion` 的兜底口径一致）。
+fn is_mobile_version(version: &str) -> bool {
+    const MARKS: [&str; 3] = ["android", "ios", "harmony"];
+    version
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .any(|token| MARKS.iter().any(|m| token.starts_with(m)))
+}
+
+/// 每轮 `client_peers` 成功返回时调用：对可通设备发起 discover，必要时
+/// 顺带做一次物理 IP 探测。
+///
+/// discover 全部在后台任务里做，**绝不阻塞** 5s 轮询本身。
+fn discovery_scheduler(app: &tauri::AppHandle, peers: &[ClientPeer]) {
+    let mut targets: Vec<String> = Vec::new();
+    for peer in peers {
+        // 判据与 devices::record 的 reachable 同源：p2p 直连或 relay 可通。
+        if !(peer.route == "p2p" || peer.relay_ok) || peer.virtual_ip.is_empty() {
+            continue;
+        }
+        // 移动端没有发现服务，跳过（内存态不清，见 runtime::retain_only）。
+        if is_mobile_version(&peer.version) {
+            continue;
+        }
+        targets.push(peer.virtual_ip.clone());
+        // 路由类型记进运行时状态：动作路径（配对 / 进入桌面）要据此告诉
+        // Moonlight 走的是 p2p 直连还是中继。
+        runtime::apply_route(&peer.virtual_ip, &peer.route);
+    }
+    // 下线只是隧道状态，不在 targets 的设备内存态原样保留（2026-12-25
+    // 拍板）：本调用已是空操作，保留调用点只为节奏稳定、合并友好。
+    runtime::retain_only(&targets);
+    if targets.is_empty() {
+        return;
+    }
+
+    let app = app.clone();
+    tokio::spawn(async move {
+        for ip in targets {
+            // 标在途：动作路径（配对 / 进入桌面）看到内存态 in_flight 时，
+            // 等这个信号拿最终状态，而不是干等下一轮 5s 轮询。
+            runtime::mark_in_flight(&ip);
+            // 计时起点：discover 接口（fetch_peer_sunshine_hit 整体）的日志
+            // 不论成败都带耗时——排查「设备为什么离线 / 为什么这么慢」看这一条。
+            let started = std::time::Instant::now();
+            match crate::easy_remote::discovery::fetch_peer_sunshine_hit(&app, &ip).await {
+                Ok(Some(info)) => {
+                    let port = info.base_port().unwrap_or(0);
+                    let lan_ips = info.lan_ips.clone();
+                    log::debug!(
+                        "[discover] {ip} ok（{}ms）：base_port={port}，候选 [{}]",
+                        started.elapsed().as_millis(),
+                        lan_ips.join(", ")
+                    );
+                    runtime::apply_discover_ok(&ip, port, &lan_ips);
+                    // 到点了才探（本轮刚恢复 / 候选刚变的设备 next_probe_at
+                    // 已被置为 now → 当轮就探）。
+                    if runtime::probe_due(&ip) {
+                        if let Some(hit) = runtime::probe_candidates(port, &lan_ips).await {
+                            log::debug!(
+                                "[probe] {ip} 物理直连命中 {hit}:{port}（候选 {} 个）",
+                                lan_ips.len()
+                            );
+                            runtime::apply_probe_result(&ip, Some(hit));
+                        } else {
+                            log::warn!(
+                                "[probe] {ip} 物理直连探测失败：{} 个候选均无响应（port={port}），按退避重试",
+                                lan_ips.len()
+                            );
+                            runtime::apply_probe_result(&ip, None);
+                        }
+                    }
+                }
+                // 503 not_installed：被控端没装 Sunshine。
+                Err(text) if text.contains(crate::easy_remote::discovery::MARK_NOT_INSTALLED) => {
+                    log::warn!(
+                        "[discover] {ip} not_installed（{}ms）：被控端没装 Sunshine",
+                        started.elapsed().as_millis()
+                    );
+                    runtime::apply_discover_unavailable(&ip, runtime::PortState::NotInstalled);
+                }
+                // 503 not_running：被控端装了但没启动。
+                Err(text) if text.contains(crate::easy_remote::discovery::MARK_NOT_RUNNING) => {
+                    log::warn!(
+                        "[discover] {ip} not_running（{}ms）：被控端 Sunshine 未启动",
+                        started.elapsed().as_millis()
+                    );
+                    runtime::apply_discover_unavailable(&ip, runtime::PortState::NotRunning);
+                }
+                // 其余 Err（解析失败等）按「无响应」处理。
+                // Ok(None)：网络不通 / 鉴权失败 / 响应异常 → 无响应。
+                Err(_) | Ok(None) => {
+                    log::warn!(
+                        "[discover] {ip} 无响应（{}ms）",
+                        started.elapsed().as_millis()
+                    );
+                    runtime::apply_discover_unavailable(&ip, runtime::PortState::Unreachable);
+                }
+            }
+            // 唤醒在途等待者：动作路径据此拿到刚写好的端口状态。
+            if let Some(notify) = runtime::notify_handle(&ip) {
+                notify.notify_waiters();
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -978,13 +1149,168 @@ fn get_exe_path() -> String {
 /// 派生（HTTPS −5、Web UI +1、视频 +9、控制 +10、音频 +11、RTSP +21），
 /// 两边只要有一处对不上，表现就是「ping 得通但 Moonlight 连不上」。查不到
 /// 发现服务 = 对端未启动客户端，直接报错，不拿默认端口盲连。
-async fn with_sunshine_port(app: &AppHandle, host: &str) -> Result<String, String> {
+/// 端口来源优先级（2026-12-24 用户拍板，状态全在内存）：
+/// 1. **运行时内存态**（`runtime` 模块的调度器内存）——设备在线时每 5s 刷新
+///    一次，最新值最多差 5 秒；在途时等它回来（≤4s）；
+/// 2. 内存里没有（刚启动几秒 / 手输陌生 host）→ 退化现查一次发现服务，
+///    查不到 = 对端未启动客户端，直接报错，不拿默认端口盲连。
+///
+/// 现查时顺便把结果写回内存，后续动作就都走快速路径了。
+///
+/// 返回值两元组：**(要连的地址, 用的哪种路由)**。
+///
+/// 2026-12-25 拍板：有物理直连地址就优先直连物理地址（绕过隧道），
+/// 地址形态与隧道路径完全一样（`IP:端口`），只是 IP 换成本机所在局域网
+/// 里的那个。没有物理地址才用虚拟 IP 走隧道。
+async fn with_sunshine_port(
+    app: &AppHandle,
+    host: &str,
+) -> Result<(String, RouteKind), String> {
     let ip = crate::easy_remote::discovery::split_host(host);
-    let peer = crate::easy_remote::discovery::require_peer_sunshine(app, &ip).await?;
-    let base = peer.base_port().ok_or_else(|| {
-        "对端 Sunshine 端口未下发且 Web UI 地址无法解析，无法确定串流端口".to_string()
+    let access = resolve_peer_state(app, &ip).await?;
+    let kind = access.route_kind;
+    let target = access.physical_ip.unwrap_or(ip);
+    Ok((format!("{target}:{}", access.port), kind))
+}
+
+/// 动作路径（配对 / 进入桌面）解析对端状态：**端口 + 物理 IP + 凭据**。
+/// 动作路径（配对 / 进入桌面）解析对端状态：**端口 + 物理 IP + 凭据**。
+///
+/// 只读**运行时内存态**（`runtime` 模块），不做现查兜底：
+/// 1. **内存态已是终态** → 直接用（零等待）；
+/// 2. **内存态是在途**（设备刚上线，首轮 discover 还没回，≤3s）→ 等在途
+///    discover 的完成信号再读一次；等待上限 4s（兜底，防止信号丢失）；
+/// 3. **内存里没这台设备** → 直接报错。设备要么不在线（路由表没它，调度器
+///    不会为它 discover），要么刚启动几秒还没轮到——后者下一轮 5s 轮询
+///    自然补上，不值得为它加现查路径。
+///
+/// 凭据（2026-12-25 拍板）：统一取本机唯一那套网络配置。**不做任何双路
+/// 区分**——凭据不一致则组网都不可能成功，路由表在线 = 同网已证，配对
+/// 路径不需要操心凭据验证。
+///
+/// 返回 `Err` 时文案就是给用户看的原因（未启动 / 未安装 / 无响应）。
+pub(crate) async fn resolve_peer_state(
+    app: &AppHandle,
+    raw_host: &str,
+) -> Result<PeerAccess, String> {
+    let ip = crate::easy_remote::discovery::split_host(raw_host);
+    if ip.is_empty() {
+        return Err("主机地址为空".to_string());
+    }
+
+    // 在途就等它回来（轮询 + 唤醒双保险，避免「读完快照、还没注册等待者，
+    // discover 就回来了」这种丢信号竞态）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let snapshot = loop {
+        match crate::easy_remote::runtime::snapshot(&ip) {
+            Some(s) if s.in_flight => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("设备状态未知，请稍后重试".to_string());
+                }
+                if let Some(notify) = crate::easy_remote::runtime::notify_handle(&ip) {
+                    tokio::select! {
+                        _ = notify.notified() => {}
+                        // 兜底轮询：信号可能已经错过（notify_waiters 只唤醒
+                        // 已注册的等待者）。
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+                    }
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+            Some(s) => break s,
+            None => {
+                return Err("设备状态未知（尚未完成首轮探测），请稍后重试".to_string());
+            }
+        }
+    };
+
+    let (port, physical_ip, route_kind) = finish_state(snapshot)?;
+    let creds = single_credentials(app).await.ok_or_else(|| {
+        "本机没有可用的网络凭据，无法与被控端通信".to_string()
     })?;
-    Ok(format!("{ip}:{base}"))
+    Ok(PeerAccess {
+        port,
+        physical_ip,
+        creds,
+        route_kind,
+    })
+}
+
+/// 动作路径拿到的对端访问信息。
+pub(crate) struct PeerAccess {
+    /// 对端 Sunshine GameStream 基口。
+    pub port: u16,
+    /// 探测出的物理直连地址（探测成功才有）。
+    pub physical_ip: Option<String>,
+    /// Basic 认证凭据 `(网络名, 网络密钥)`——本机唯一那套网络配置。
+    pub creds: (String, String),
+    /// 本次实际使用的连接方式（有物理 IP 就是 Lan，否则按路由表 p2p/relay）。
+    pub route_kind: RouteKind,
+}
+
+/// 动作路径实际使用的连接方式。
+///
+/// 2026-12-25 拍板：有物理直连地址就**优先直连物理地址**（绕过隧道），
+/// 没有才走虚拟 IP 的隧道。物理 IP 由 TCP 探测确认可达（探测的是
+/// Sunshine 基口），局域网内按应用放行的防火墙规则覆盖整个进程的端口。
+///
+/// 配对状态与地址**无关**：Moonlight 按服务端 UUID 索引主机记录与证书
+/// （`computermanager.cpp:870` 的 `m_KnownHosts.value(uuid)`），用物理 IP
+/// 连过去拿到的 serverinfo 里 uuid 不变，已配对设备不会因此变未配对。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteKind {
+    /// 直连物理地址（局域网）。
+    Lan,
+    /// 走虚拟 IP 的 p2p 直连隧道。
+    P2p,
+    /// 走虚拟 IP 的中继隧道。
+    Relay,
+}
+
+impl RouteKind {
+    /// 给 Moonlight 的 `--route` 参数用的标识串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RouteKind::Lan => "lan",
+            RouteKind::P2p => "p2p",
+            RouteKind::Relay => "relay",
+        }
+    }
+}
+
+/// 取本机唯一的网络凭据。产品是单网络设计（被控端 `data.json` 的 `direct`
+/// 只有一套网络名/密钥），所以恒为一套；0 套或 >1 套（理论不该发生）都
+/// 返回 `None`，由调用方报错。
+async fn single_credentials(app: &AppHandle) -> Option<(String, String)> {
+    let creds = crate::easy_remote::collect_network_credentials(app).await;
+    match creds.as_slice() {
+        [(name, secret)] => Some((name.clone(), secret.clone())),
+        _ => None,
+    }
+}
+
+/// 把内存快照翻成动作路径要的结果：端口 + 物理 IP（探测结果）+ 路由类型。
+fn finish_state(
+    snapshot: crate::easy_remote::runtime::DeviceSnapshot,
+) -> Result<(u16, Option<String>, RouteKind), String> {
+    if !snapshot.port_state.is_usable() {
+        return Err(snapshot.port_state.user_hint().to_string());
+    }
+    let port = snapshot.sunshine_port.ok_or_else(|| {
+        "尚未获取到对端的 Sunshine 端口，正在确认设备状态…".to_string()
+    })?;
+    // 有物理直连地址 → 走 lan；没有 → 按路由表记的 p2p / relay。
+    // 路由表里没记（设备刚出现、调度器还没写）时按 p2p 处理：虚拟 IP 直连
+    // 是最常见的情形，而 relay 传错了 Moonlight 也只是少个提示信息。
+    let route_kind = if snapshot.physical_ip.is_some() {
+        RouteKind::Lan
+    } else if snapshot.route.starts_with("relay") {
+        RouteKind::Relay
+    } else {
+        RouteKind::P2p
+    };
+    Ok((port, snapshot.physical_ip.clone(), route_kind))
 }
 
 /// 拉起 Moonlight 的结果。
@@ -1041,6 +1367,18 @@ fn parse_stream_fail(lines: &[String]) -> Option<(String, String)> {
     })
 }
 
+/// 这个失败原因是不是「网络连不上」这一类。
+///
+/// 只有这类失败才值得立刻重探物理链路（用户不该干等 60 秒复核周期）。
+/// 其余失败（未配对、找不到应用、初始化失败、进程崩溃…）跟物理链路无关，
+/// 重探没有意义。
+///
+/// 判定依据是 Moonlight 写的失败标签（`headlessstream.cpp` 的
+/// `failureReasonTag`）：`connect_timeout` = 连不上主机。
+fn is_network_failure(reason: &str) -> bool {
+    matches!(reason, "connect_timeout")
+}
+
 /// 拉起 Moonlight 串流指定主机，用来验证隧道是否真的能串流。
 ///
 /// 走 moonlight-qt 的 CLI：`moonlight stream <host> "<app>"`，并按控制端设置页
@@ -1070,11 +1408,17 @@ pub(crate) async fn launch_moonlight(
     if host.is_empty() {
         return Err("主机地址为空".to_string());
     }
+    // 虚拟 IP（剥掉端口后缀）：runtime 的 key 用它。网络失败时要靠它触发
+    // 立即重探，物理 IP 那边要换地址时也靠它回查内存态。
+    let virtual_ip = crate::easy_remote::discovery::split_host(&host);
     // 被控端可能自定义了 Sunshine 端口：端口一律由对端发现服务下发
     // （Basic 认证凭据来自本机 core 的网络配置），查不到直接报错
     // （见 with_sunshine_port）。`handle` 是 Tauri 注入的 AppHandle，
     // 与调用方 invoke 传的 `app`（应用名）参数无关。
-    let host = with_sunshine_port(&handle, &host).await?;
+    //
+    // `with_sunshine_port` 返回的地址已按「物理 IP 优先」选好：有物理直连
+    // 地址就是局域网 IP（绕过隧道），否则是虚拟 IP。路由类型一并带回。
+    let (host, route_kind) = with_sunshine_port(&handle, &host).await?;
     let app = app
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1087,6 +1431,9 @@ pub(crate) async fn launch_moonlight(
     // 进程必须继续活着。
     let mut command = tokio::process::Command::new(&exe);
     command.arg("stream").arg(&host).arg(&app);
+    // 路由类型（2026-12-25 用户拍板）：恒传，告诉 Moonlight 这次走的是哪条路
+    // （lan / p2p / relay）。moon 侧的参数解析由用户自己加。
+    command.arg("--route").arg(route_kind.as_str());
     // 显示模式：控制端设置页配置，恒传让选项双向生效。
     command.arg("-display-mode").arg(match cfg.moonlight_display_mode.as_str() {
         "fullscreen" => "fullscreen",
@@ -1217,6 +1564,16 @@ pub(crate) async fn launch_moonlight(
         .clone();
 
     if let Some((reason, text)) = parse_stream_fail(&lines) {
+        // 网络类失败：让探测立刻到期重跑一次，别让用户干等 60 秒复核周期
+        // 才知道物理链路是不是真的断了。**不动物理 IP 本身**——它的存废
+        // 只由探测结果决定（可能是端口失效、Sunshine 没起等别的原因）。
+        if is_network_failure(&reason) {
+            crate::easy_remote::runtime::trigger_probe_now(&virtual_ip);
+            log::warn!(
+                "[launch] {virtual_ip} 串流失败（{reason}，路由={}）：已触发立即重探",
+                route_kind.as_str()
+            );
+        }
         return Ok(LaunchReport {
             ok: false,
             reason,
@@ -1263,6 +1620,40 @@ pub(crate) async fn close_moonlight(pid: u32) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn moonlight_alive(pid: u32) -> bool {
     moonwin::alive(pid)
+}
+
+/// 设备的运行时状态（供前端展示与动作路径提示）。
+///
+/// - `state`：端口状态，由调度器内存给出（每 5s 刷新）：`ok` / `not_running`
+///   （装了没启动）/ `not_installed`（没装）/ `unreachable`（无响应）/
+///   `in_flight`（首轮 discover 还没回来）。
+/// - `physical_ip`：探测出的物理直连地址（设备详情页展示用）；没探到为 null。
+///
+/// 设备不在内存里（刚启动几秒 / 手输陌生 host）→ `state` 返回 `unknown`，
+/// 等下一轮 5s 轮询自然补上。
+#[derive(serde::Serialize)]
+pub(crate) struct PeerRuntimeState {
+    pub state: String,
+    pub physical_ip: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) fn peer_runtime_state(host: String) -> PeerRuntimeState {
+    let ip = crate::easy_remote::discovery::split_host(&host);
+    match crate::easy_remote::runtime::snapshot(&ip) {
+        Some(snapshot) if snapshot.in_flight => PeerRuntimeState {
+            state: "in_flight".to_string(),
+            physical_ip: snapshot.physical_ip,
+        },
+        Some(snapshot) => PeerRuntimeState {
+            state: snapshot.port_state.as_str().to_string(),
+            physical_ip: snapshot.physical_ip,
+        },
+        None => PeerRuntimeState {
+            state: "unknown".to_string(),
+            physical_ip: None,
+        },
+    }
 }
 
 /// 本机在配对时上报给对端的名字。用主机名，便于在 B 的已配对列表里认出来。

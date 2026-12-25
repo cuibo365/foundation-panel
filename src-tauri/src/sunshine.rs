@@ -60,7 +60,9 @@ fn get_sunshine_path() -> PathBuf {
     }
 
     // 缓存未命中，查找路径
-    let path = get_sunshine_path_internal();
+    // 2026-12-25 起改走新解析（env + 便携捆绑）；原 get_sunshine_path_internal
+    // 原地保留不再被调用。
+    let path = resolve_sunshine_path();
 
     // 更新缓存
     {
@@ -111,6 +113,49 @@ fn bundled_sunshine_root(gui_executable: &Path) -> Option<PathBuf> {
     Some(assets_dir.parent()?.to_path_buf())
 }
 
+/// 2026-12-25 新增：Sunshine 路径解析（合并说明：**只加不改**——原
+/// `get_sunshine_path_internal` 原地保留、一字未动，仅 get_sunshine_path
+/// 的调用点改指本函数；恢复原行为时把那个调用改回去即可）。
+///
+/// 1) `EASY_REMOTE_SUNSHINE_PATH`：直接指向 **Sunshine 本体目录**
+///    （sunshine.exe 与 `config\` 的父目录）。dev/debug 启动没有 bundled
+///    目录结构，靠它指路（见 dev.bat）。设置即信、不做存在性校验——
+///    指错了，后续读 config/token 的报错会如实反映真实原因。
+/// 2) 便携捆绑布局：panel exe 直接在安装根下（`<install>\easy-remote-client.exe`），
+///    Sunshine 便携版在 `<install>\sunshine\` 子目录（sunshine.exe + config\）。
+/// 3) 都未命中：回退 exe 同级目录 + warn 指路（不读注册表、不用默认路径——
+///    原逻辑保留但运行时不再走到）。
+fn resolve_sunshine_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("EASY_REMOTE_SUNSHINE_PATH")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        info!("Using Sunshine path from EASY_REMOTE_SUNSHINE_PATH: {:?}", path);
+        return path;
+    }
+    if let Ok(gui_executable) = std::env::current_exe()
+        && let Some(install_root) = gui_executable.parent()
+        && install_root.join("sunshine").join("sunshine.exe").is_file()
+    {
+        let bundled = install_root.join("sunshine");
+        info!("Using bundled portable Sunshine path: {:?}", bundled);
+        return bundled;
+    }
+
+    let fallback = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_default();
+    warn!(
+        "Sunshine 路径未找到：设置环境变量 EASY_REMOTE_SUNSHINE_PATH（指向 sunshine.exe 与 config 的父目录），或把便携版 Sunshine 放在 exe 同级的 sunshine 子目录。回退使用 {:?}",
+        fallback
+    );
+    fallback
+}
+
+// 2026-12-25 起保留但不再被调用（调用点已改指 resolve_sunshine_path），
+// 加 allow 仅压掉 never used 警告，函数体一字未动。
+#[allow(dead_code)]
 fn get_sunshine_path_internal() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -206,6 +251,33 @@ mod bundled_path_tests {
         let executable = Path::new(r"C:\Tools\sunshine-gui.exe");
 
         assert_eq!(bundled_sunshine_root(executable), None);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod sunshine_path_tests {
+    use super::*;
+
+    /// 环境变量设置即信：指向什么就返回什么，不做存在性校验（dev/debug
+    /// 指路的正道，指错了由后续读文件的报错反映）。测完立刻删除，避免
+    /// 污染进程环境；套件内没有其他并发消费者（两个直接调
+    /// `get_sunshine_path` 的测试都是 `#[ignore]` 手动跑的）。
+    #[test]
+    fn the_env_var_names_the_host_directory_directly() {
+        unsafe { std::env::set_var("EASY_REMOTE_SUNSHINE_PATH", r"D:\fake-host\sunshine") };
+        let path = resolve_sunshine_path();
+        unsafe { std::env::remove_var("EASY_REMOTE_SUNSHINE_PATH") };
+        assert_eq!(path, PathBuf::from(r"D:\fake-host\sunshine"));
+    }
+
+    /// 环境变量为空串视为未设置（误设空值时走 bundled / 兜底，不返回空路径）。
+    #[test]
+    fn an_empty_env_var_value_is_ignored() {
+        unsafe { std::env::set_var("EASY_REMOTE_SUNSHINE_PATH", "") };
+        let path = resolve_sunshine_path();
+        unsafe { std::env::remove_var("EASY_REMOTE_SUNSHINE_PATH") };
+        // 空值被过滤：结果要么是 bundled 路径要么是兜底，绝不可能是空串。
+        assert_ne!(path, PathBuf::new());
     }
 }
 

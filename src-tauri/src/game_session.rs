@@ -536,9 +536,10 @@ fn kill_process_tree(pid: u32) {
 // ===== Playtime stats =====
 
 fn stats_path() -> Result<PathBuf, String> {
-    crate::test_isolation::config_dir()
-        .map(|dir| dir.join("Sunshine GUI").join(STATS_FILE))
-        .ok_or_else(|| "Cannot resolve the user config directory".to_string())
+    // exe 同级 data\config（easy-remote-client 布局；测试隔离 profile 优先）。
+    Ok(crate::test_isolation::path("config")
+        .unwrap_or_else(|| crate::paths::data_dir().join("config"))
+        .join(STATS_FILE))
 }
 
 fn stats_lock() -> &'static Mutex<()> {

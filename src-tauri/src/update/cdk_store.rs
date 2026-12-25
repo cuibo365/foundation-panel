@@ -15,7 +15,7 @@
 
 /// 凭据的 UserName：在凭据管理器 UI 里标识归属（产品前缀是 Microsoft 文档
 /// 建议的 TargetName 命名方式，这里同样加前缀）。
-const CREDENTIAL_USER_NAME: &str = "foundation-sunshine-panel";
+const CREDENTIAL_USER_NAME: &str = "easy-remote-client";
 /// CDK 是短许可密钥：拒绝空值、超长值与控制字符。
 const CDK_MAX_CHARS: usize = 128;
 
@@ -207,7 +207,7 @@ mod tests {
     mod windows_roundtrip {
         use super::*;
 
-        const TEST_TARGET: &str = "foundation-sunshine-panel/mirrorchyan-cdk-test";
+        const TEST_TARGET: &str = "easy-remote-client/mirrorchyan-cdk-test";
 
         // 真实系统测试：需要交互式登录会话。ssh 会话是网络登录会话，没有
         // 凭据集，CredWriteW 会以 ERROR_NO_SUCH_LOGON_SESSION(1312) 拒绝

@@ -16,6 +16,9 @@ set "PATH=%ENV_ROOT%\foundation-panel\node;%CARGO_HOME%\bin;%PATH%"
 rem  protoc for prost-wkt-types / easytier-proto build scripts
 set "PROTOC=%ENV_ROOT%\tools\et-gui-setup\protoc\bin\protoc.exe"
 set "PROTOC_INCLUDE=%ENV_ROOT%\tools\et-gui-setup\protoc\include"
+rem  Sunshine 本体目录（sunshine.exe 与 config 的父目录），dev 启动没有
+rem  bundled 结构，get_sunshine_path 靠它指路。设置即信，不校验存在性。
+set "EASY_REMOTE_SUNSHINE_PATH=D:\Program Files\easy-remote-client\sunshine"
 if not exist "%PROTOC%" (
   echo == ERROR: protoc not found: %PROTOC% ==
   goto :fail

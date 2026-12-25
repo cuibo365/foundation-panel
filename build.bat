@@ -11,12 +11,19 @@ rem         (native plugins cargo release + tauri build).
 rem  Usage:
 rem    build.bat        fast release (thin LTO) -> target\release\ + bundle\nsis\
 rem    build.bat lto    delivery tier (fat LTO)  -> target\release-lto\ + bundle\nsis\
+rem    nopause          do not wait for a key at the end (for callers)
 rem  Steps: npm install (first run only) -> npm run build
 rem         (native plugins cargo release + tauri build).
 rem ============================================================
 
 set "ENV_ROOT=D:\workspace-buddy\environment"
 set "PANEL_ROOT=%~dp0"
+
+rem  Parse nopause: skip the final pause when called from another script
+set "NOPAUSE="
+for %%A in (%*) do (
+  if /i "%%A"=="nopause" set "NOPAUSE=1"
+)
 set "RUSTUP_HOME=%ENV_ROOT%\foundation-panel\rustup"
 set "CARGO_HOME=%ENV_ROOT%\tools\cargo"
 set "PATH=%ENV_ROOT%\foundation-panel\node;%CARGO_HOME%\bin;%PATH%"
@@ -63,9 +70,11 @@ echo.
 echo == BUILD OK ==
 echo    exe:       %OUT_DIR%\sunshine-gui.exe
 echo    installer: %OUT_DIR%\bundle\nsis\
+if not defined NOPAUSE pause
 goto :eof
 
 :fail
 echo.
 echo BUILD FAILED, exit code %errorlevel%. See output above.
+if not defined NOPAUSE pause
 exit /b 1

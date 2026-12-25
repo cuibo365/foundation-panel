@@ -17,9 +17,9 @@ use std::time::Duration;
 /// 服务资源标识：本项目的 Mirror酱 资源。
 pub(crate) const RESOURCE_ID: &str = "foundation-sunshine";
 /// `user_agent` 查询参数（Mirror酱 的来源统计标识），同时用作 HTTP 头。
-pub(crate) const USER_AGENT_TAG: &str = "foundation-sunshine-panel";
+pub(crate) const USER_AGENT_TAG: &str = "easy-remote-client";
 /// 凭据在操作系统安全存储中的目标名（Windows Credential Manager 的 TargetName）。
-pub(crate) const CREDENTIAL_TARGET: &str = "foundation-sunshine-panel/mirrorchyan-cdk";
+pub(crate) const CREDENTIAL_TARGET: &str = "easy-remote-client/mirrorchyan-cdk";
 
 const API_ORIGIN: &str = "https://mirrorchyan.com";
 const API_HOST: &str = "mirrorchyan.com";
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(
             url,
             "https://mirrorchyan.com/api/resources/foundation-sunshine/latest\
-?current_version=v0.0.1&cdk=AB-12&os=windows&arch=amd64&channel=beta&user_agent=foundation-sunshine-panel"
+?current_version=v0.0.1&cdk=AB-12&os=windows&arch=amd64&channel=beta&user_agent=easy-remote-client"
         );
     }
 
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(
             url,
             "https://mirrorchyan.com/api/resources/foundation-sunshine/latest\
-?current_version=&os=windows&arch=amd64&channel=stable&user_agent=foundation-sunshine-panel"
+?current_version=&os=windows&arch=amd64&channel=stable&user_agent=easy-remote-client"
         );
     }
 
@@ -443,7 +443,7 @@ mod tests {
                 assert_eq!(
                     url,
                     "https://mirrorchyan.com/api/resources/foundation-sunshine/latest\
-?current_version=v2&cdk=K&os=windows&arch=amd64&channel=stable&user_agent=foundation-sunshine-panel"
+?current_version=v2&cdk=K&os=windows&arch=amd64&channel=stable&user_agent=easy-remote-client"
                 );
                 Ok::<(u16, Option<Value>), FetchError>((
                     200,

@@ -50,9 +50,8 @@ struct NotificationContent {
 pub(super) fn ensure_windows_notification_icon() -> Result<PathBuf, String> {
     WINDOWS_NOTIFICATION_ICON
         .get_or_init(|| {
-            let directory = crate::test_isolation::data_local_dir()
-                .ok_or_else(|| "Failed to resolve local application data directory".to_string())?
-                .join("Sunshine GUI");
+            let directory = crate::test_isolation::path("data")
+                .unwrap_or_else(crate::paths::data_dir);
             std::fs::create_dir_all(&directory).map_err(|error| {
                 format!("Failed to create notification asset directory: {error}")
             })?;

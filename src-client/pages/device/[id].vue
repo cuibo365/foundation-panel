@@ -9,7 +9,9 @@ import {
   launchMoonlight,
   moonlightAlive,
   pairDevice,
+  peerPortState,
   type PairReport,
+  type PeerPortState,
 } from '~/composables/backend'
 import {
   isMobileVersion,
@@ -75,7 +77,7 @@ const device = computed<RemoteDevice | undefined>(() =>
   remoteDevices.value.find(d => d.device_id === deviceId.value),
 )
 
-/** 「进入桌面」按钮可点的前提：在线（数据面可通：p2p 直连，或初始节点允许中继的中继路由）。 */
+/** 「进入桌面」按钮可点的前提：在线（PC = discover Ok；移动端 = p2p 直连或中继可通）。 */
 const canStream = computed(() =>
   device.value ? isDeviceOnline(device.value) : false,
 )
@@ -93,6 +95,48 @@ const busy = ref(false)
 /** 两个操作各自转自己的圈，别让「配对」连累「进入桌面」一起转。 */
 const pairing = ref(false)
 const entering = ref(false)
+/** 正在确认对端端口状态（首轮 discover 未回时的窄窗口）。 */
+const confirming = ref(false)
+
+/**
+ * 端口状态 → 用户提示文案。
+ *
+ * 状态由后端调度器内存给出（每 5s 刷新）：`not_running` = 被控端装了
+ * Sunshine 但没启动；`not_installed` = 没装；`unreachable` = 无响应；
+ * `unknown` = 后端内存里没这台设备（刚启动 / 手输陌生 host），同样中止。
+ */
+const PORT_STATE_HINTS: Record<Exclude<PeerPortState, 'ok' | 'in_flight'>, string> = {
+  not_running: '被控端的 Sunshine 未启动（请在被控端启动 Sunshine 后重试）',
+  not_installed: '被控端未安装 Sunshine（不支持远程控制）',
+  unreachable: '设备无响应，请稍后重试',
+  unknown: '设备状态未知（尚未完成首轮探测），请稍后重试',
+}
+
+/**
+ * 动作前确认对端端口状态。
+ *
+ * 返回 `true` = 可以继续；`false` = 已经提示过用户，本次动作中止。
+ * `in_flight`（设备刚上线、首轮 discover 还在路上）不中止——后端会等它
+ * 回来（≤4s），这里只是先把「正在确认」显示出来。
+ */
+async function confirmPortState(host: string): Promise<boolean> {
+  const state = await peerPortState(host)
+  if (state === 'ok') {
+    return true
+  }
+  if (state === 'in_flight') {
+    confirming.value = true
+    return true
+  }
+  toast.add({
+    severity: 'warn',
+    summary: '设备暂时不可用',
+    detail: PORT_STATE_HINTS[state],
+    life: 5000,
+    group: 'center',
+  })
+  return false
+}
 
 /**
  * 正在串流的 Moonlight 进程。
@@ -199,10 +243,13 @@ async function enterDesktop() {
   if (!d || busy.value || !isDeviceOnline(d)) {
     return
   }
+  const host = stripIpPrefix(d.virtual_ip)
+  if (!(await confirmPortState(host))) {
+    return
+  }
   busy.value = true
   entering.value = true
   try {
-    const host = stripIpPrefix(d.virtual_ip)
     const report = await launchMoonlight(host, STREAM_APP)
     if (report.ok) {
       // 进入串流：串流窗口自己会盖上来，不再弹提示，按钮换成
@@ -240,6 +287,7 @@ async function enterDesktop() {
   finally {
     busy.value = false
     entering.value = false
+    confirming.value = false
   }
 }
 
@@ -352,6 +400,9 @@ async function startPairing() {
   if (!d || busy.value || !isDeviceOnline(d)) {
     return
   }
+  if (!(await confirmPortState(stripIpPrefix(d.virtual_ip)))) {
+    return
+  }
   busy.value = true
   pairing.value = true
   try {
@@ -386,6 +437,7 @@ async function startPairing() {
   finally {
     busy.value = false
     pairing.value = false
+    confirming.value = false
   }
 }
 
@@ -438,6 +490,17 @@ function confirmDelete() {
     },
   })
 }
+
+/**
+ * 物理直连地址。
+ *
+ * 2026-12-25：不再由本组件另建一份状态 + 5s 轮询去取——**跟着设备数据走**
+ * （后端 `client_peers` 返回前用内存里的探测结果补好，前端存进设备条目）。
+ * 原因：Vue Router 对同一路由换 params 会**复用组件实例**（不重新挂载），
+ * 组件级的裸 ref 会残留上一台设备的值，显示成「物理 IP 串到别的设备上」。
+ * 挂在设备条目上则每台各存各的，结构上不可能串，还省掉一次轮询。
+ */
+const peerPhysicalIp = computed(() => device.value?.physical_ip ?? null)
 
 /** 路由表轮询已在布局层全局跑（见 `useRemoteClient` 的 `ensureListeners`），页面不用自建定时器。 */
 onMounted(async () => {
@@ -548,12 +611,12 @@ onUnmounted(() => {
                 @click="startPairing"
               />
               <Button
-                label="进入桌面"
+                :label="confirming ? '正在确认设备状态…' : '进入桌面'"
                 icon="pi pi-desktop"
                 severity="secondary"
                 outlined
                 :disabled="!canStream"
-                :loading="entering"
+                :loading="entering || confirming"
                 @click="enterDesktop"
               />
             </template>
@@ -577,6 +640,8 @@ onUnmounted(() => {
             <div>{{ device.name || '-' }}</div>
             <div class="text-secondary">虚拟 IP</div>
             <div class="font-mono">{{ stripIpPrefix(device.virtual_ip) || '-' }}</div>
+            <div class="text-secondary">LAN IP</div>
+            <div class="font-mono">{{ peerPhysicalIp || '-' }}</div>
             <div class="text-secondary">平台</div>
             <div>{{ platformFromVersion(device.version) }}</div>
             <div class="text-secondary">EasyTier版本</div>

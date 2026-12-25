@@ -88,10 +88,19 @@ fn write(devices: &[CachedDevice]) -> std::io::Result<()> {
 }
 
 /// 内容指纹（不含 `last_seen_at`）：只有设备增删、改名、换版本才算「变了」。
+///
+/// 发现子系统（discover / 物理 IP 探测）的状态**不进名册** —— 那些是每轮
+/// 重算的运行时状态，落盘只会带来「读到过期快照」的问题，见
+/// `easy_remote::mod` 的调度器内存态。
 fn fingerprint(devices: &[CachedDevice]) -> String {
     devices
         .iter()
-        .map(|d| format!("{}|{}|{}", d.virtual_ip, d.hostname, d.version))
+        .map(|d| {
+            format!(
+                "{}|{}|{}",
+                d.virtual_ip, d.hostname, d.version,
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

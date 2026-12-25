@@ -8,7 +8,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 
 const SETTINGS_FILE: &str = "desktop-settings.json";
-const RUN_VALUE_NAME: &str = "Sunshine GUI Desktop";
+const RUN_VALUE_NAME: &str = "easy-remote-client";
 const REMOVE_AUTO_START_ARG: &str = "--remove-autostart";
 static DESKTOP_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -42,6 +42,8 @@ pub fn try_remove_auto_start_from_args() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSettings {
     pub auto_start: bool,
+    /// 只管手动启动（双击 exe 无参数时）是否隐藏进托盘，默认 false=弹窗。
+    /// 开机自启（Run 条目）与此无关，恒为 `--hidden` 托盘代理，见 `startup_command`。
     pub start_minimized: bool,
     pub auto_start_sunshine: bool,
     pub file_mapping_menu_enabled: bool,
@@ -63,7 +65,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             auto_start: true,
-            start_minimized: true,
+            start_minimized: false,
             auto_start_sunshine: false,
             file_mapping_menu_enabled: true,
             notifications: true,
@@ -71,7 +73,7 @@ impl Default for DesktopSettings {
             update_notify: true,
             dev_mode: false,
             log_level: "info".to_string(),
-            toolbar_shortcut_enabled: true,
+            toolbar_shortcut_enabled: false,
             text_context_enabled: true,
             clipboard_files_enabled: true,
             clipboard_sync_enabled: true,
@@ -104,9 +106,10 @@ pub struct ToolbarShortcutStatus {
 }
 
 fn settings_dir() -> Result<PathBuf, String> {
-    crate::test_isolation::config_dir()
-        .map(|dir| dir.join("Sunshine GUI"))
-        .ok_or_else(|| "Cannot resolve user config directory".to_string())
+    // 设置随 exe 走（exe 同级 data\config，easy-remote-client 布局；fork 与原版
+    // 数据天然隔离）。测试隔离 profile 仍优先：有 profile 时整棵树进 profile。
+    Ok(crate::test_isolation::path("config")
+        .unwrap_or_else(|| crate::paths::data_dir().join("config")))
 }
 
 fn settings_path() -> Result<PathBuf, String> {
@@ -161,14 +164,11 @@ pub fn set_file_mapping_menu_enabled(enabled: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn startup_command(start_minimized: bool) -> Result<String, String> {
+fn startup_command() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mode = if start_minimized {
-        "--hidden"
-    } else {
-        "--desktop"
-    };
-    Ok(format!("\"{}\" {}", exe.display(), mode))
+    // 开机自启恒为 `--hidden`（纯托盘代理，不建 WebView）：是否开机弹窗不该由
+    // start_minimized 决定——它只管手动启动（app.rs 的 explicit_minimized 分支）。
+    Ok(format!("\"{}\" --hidden", exe.display()))
 }
 
 #[cfg(target_os = "windows")]
@@ -209,6 +209,13 @@ fn apply_auto_start(settings: &DesktopSettings) -> Result<(), String> {
     use winreg::RegKey;
     use winreg::enums::*;
 
+    // Debug 构建不碰注册表：Run 条目（与原版 Sunshine GUI 共用的
+    // "easy-remote-client"）始终指向正式安装的 exe，调试运行不污染它。
+    if cfg!(debug_assertions) {
+        log::debug!("debug build: skip auto-start registry changes");
+        return Ok(());
+    }
+
     let managed_service_mode = if settings.auto_start {
         managed_service_start_mode()?
     } else {
@@ -217,7 +224,7 @@ fn apply_auto_start(settings: &DesktopSettings) -> Result<(), String> {
     let register_gui = should_register_gui_auto_start(settings.auto_start, managed_service_mode);
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let command = if register_gui {
-        Some(startup_command(settings.start_minimized)?)
+        Some(startup_command()?)
     } else {
         None
     };
@@ -334,8 +341,9 @@ pub fn startup_owner() -> Result<StartupOwner, String> {
 /// Turn start-up on or off. With the service, this sets its start type
 /// through the shared service back end (Auto, or Manual, which needs
 /// `acknowledge_unreachable_after_reboot`) and leaves the panel settings
-/// alone. Without it, this registers the panel's Run entry and its
-/// "make sure Sunshine runs" option.
+/// alone. Without it, this registers the panel's Run entry. Whether the
+/// GUI also starts Sunshine is the separate `auto_start_sunshine` setting
+/// and is not touched here (2026-12-24: the old coupling was removed).
 pub fn set_combined_auto_start_enabled(
     enabled: bool,
     acknowledge_unreachable_after_reboot: bool,
@@ -355,7 +363,6 @@ pub fn set_combined_auto_start_enabled(
     let previous = load_desktop_settings_from_disk();
     let mut settings = previous.clone();
     settings.auto_start = enabled;
-    settings.auto_start_sunshine = enabled;
 
     save_desktop_settings_to_disk(&settings)?;
     if let Err(error) = apply_auto_start(&settings) {
@@ -647,12 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_shortcut_is_enabled_by_default_and_for_legacy_settings() {
-        assert!(DesktopSettings::default().toolbar_shortcut_enabled);
+    fn toolbar_shortcut_is_disabled_by_default_and_for_legacy_settings() {
+        assert!(!DesktopSettings::default().toolbar_shortcut_enabled);
 
         let settings: DesktopSettings = serde_json::from_str(r#"{"autoStart":false}"#)
             .expect("legacy desktop settings should deserialize");
-        assert!(settings.toolbar_shortcut_enabled);
+        assert!(!settings.toolbar_shortcut_enabled);
     }
 
     #[test]

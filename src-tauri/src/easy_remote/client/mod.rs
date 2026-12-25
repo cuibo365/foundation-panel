@@ -180,6 +180,13 @@ pub fn get_direct_config() -> DirectConfig {
 
 #[tauri::command]
 pub fn set_direct_config(config: DirectConfig) -> Result<(), String> {
+    // 重新编辑并保存网络（session_active=true 的写入）：网络名/密钥/网段
+    // 可能全变，发现子系统的运行时状态（端口/候选/物理 IP/探测节拍）对新
+    // 网络没有意义，全清（2026-12-25 拍板——全清时机只有这个和客户端重启）。
+    // 登出（false）与建网失败回滚（false）不清：那是同一个网络的会话开关。
+    if config.session_active {
+        crate::easy_remote::runtime::clear_all();
+    }
     streaming::update_data_json(|root| {
         if let Ok(v) = serde_json::to_value(&config) {
             if let Some(obj) = root.as_object_mut() {

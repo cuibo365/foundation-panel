@@ -67,6 +67,7 @@ mod launch_splash;
 mod nr_overlay;
 mod notify_action;
 mod panel_page;
+mod paths;
 mod pin_prompt;
 mod pin_window;
 #[cfg(target_os = "windows")]
@@ -552,6 +553,7 @@ fn main() {
             easy_remote::focus_moonlight,
             easy_remote::close_moonlight,
             easy_remote::moonlight_alive,
+            easy_remote::peer_runtime_state,
             easy_remote::pair_device,
             easy_remote::check_pair_status,
             easy_remote::check_local_pair,

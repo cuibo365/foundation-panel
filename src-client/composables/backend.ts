@@ -256,6 +256,50 @@ export async function checkLocalPair(host: string) {
 }
 
 /**
+ * 对端 Sunshine 的端口状态（后端调度器内存，每 5s 刷新一次）。
+ *
+ * - `ok`：Sunshine 在跑，端口可用；
+ * - `not_running`：装了但没启动（被控端 svc 探活失败）；
+ * - `not_installed`：没装 Sunshine；
+ * - `unreachable`：设备无响应；
+ * - `in_flight`：首轮 discover 还没回来（设备刚上线，≤3s）；
+ * - `unknown`：后端内存里没这台设备（刚启动 / 手输陌生 host）。
+ *
+ * 前端在「配对 / 进入桌面」前用它给提示：`in_flight` 时显示「正在确认设备
+ * 状态…」，其余非 ok 状态给出对应原因，避免用户干等。
+ */
+export type PeerPortState =
+  | 'ok'
+  | 'not_running'
+  | 'not_installed'
+  | 'unreachable'
+  | 'in_flight'
+  | 'unknown'
+
+/**
+ * `peer_runtime_state` 命令的返回：端口状态 + 探测出的物理直连地址。
+ * `physical_ip` 只有探测成功才有值（设备详情页展示用）。
+ */
+export interface PeerRuntimeInfo {
+  state: PeerPortState
+  physical_ip: string | null
+}
+
+/** 端口状态 + 物理 IP 一起取（设备详情页展示轮询用）。 */
+export async function peerRuntimeInfo(host: string): Promise<PeerRuntimeInfo> {
+  try {
+    return await invoke<PeerRuntimeInfo>('peer_runtime_state', { host })
+  }
+  catch {
+    return { state: 'unknown', physical_ip: null }
+  }
+}
+
+export async function peerPortState(host: string): Promise<PeerPortState> {
+  return (await peerRuntimeInfo(host)).state
+}
+
+/**
  * 配对结果。失败时 `message` 已经是给人看的中文原因，直接展示即可；
  * `stage` 说明卡在哪一步（`check` / `pending` / `submit` / `auth`），便于排查。
  */
@@ -308,6 +352,19 @@ export interface ClientPeer {
   version: string
   /** 对端 peer id（路由条目里的 peer_id）。 */
   peer_id: number
+  /**
+   * 探测出的物理直连地址（局域网 IPv4）；没探到为 null。
+   *
+   * 跟着设备数据一起走，详情页直接读设备条目——不另建组件级状态，
+   * 也就不会出现「上一台设备的 IP 显示在当前设备上」的串台。
+   */
+  physical_ip: string | null
+  /**
+   * 上一轮 discover 的终态：ok / not_running / not_installed / unreachable
+   * （还没探过也是 unreachable）。PC 设备的「在线」判定就看它（在线 =
+   * discover Ok）；移动端没有发现服务，不读这个字段。
+   */
+  port_state: string
 }
 
 /**

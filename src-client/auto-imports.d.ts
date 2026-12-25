@@ -101,6 +101,8 @@ declare global {
   const onWatcherCleanup: typeof import('vue')['onWatcherCleanup']
   const pairDevice: typeof import('./composables/backend')['pairDevice']
   const parseNetworkConfig: typeof import('./composables/backend')['parseNetworkConfig']
+  const peerPortState: typeof import('./composables/backend')['peerPortState']
+  const peerRuntimeInfo: typeof import('./composables/backend')['peerRuntimeInfo']
   const platformFromVersion: typeof import('./composables/remote_client')['platformFromVersion']
   const provide: typeof import('vue')['provide']
   const reactive: typeof import('vue')['reactive']
@@ -259,6 +261,8 @@ declare module 'vue' {
     readonly onWatcherCleanup: UnwrapRef<typeof import('vue')['onWatcherCleanup']>
     readonly pairDevice: UnwrapRef<typeof import('./composables/backend')['pairDevice']>
     readonly parseNetworkConfig: UnwrapRef<typeof import('./composables/backend')['parseNetworkConfig']>
+    readonly peerPortState: UnwrapRef<typeof import('./composables/backend')['peerPortState']>
+    readonly peerRuntimeInfo: UnwrapRef<typeof import('./composables/backend')['peerRuntimeInfo']>
     readonly platformFromVersion: UnwrapRef<typeof import('./composables/remote_client')['platformFromVersion']>
     readonly provide: UnwrapRef<typeof import('vue')['provide']>
     readonly reactive: UnwrapRef<typeof import('vue')['reactive']>

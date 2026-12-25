@@ -1,5 +1,5 @@
 //! Memory-adaptive release of the idle main window and the launch splash. On by default on every machine; `SUNSHINE_GUI_MEM_MODE=off|adaptive|low|auto` (or `{"mode": "..."}` in
-//! `<config>/Sunshine GUI/memory-mode.json`) overrides the choice the controller makes.
+//! `<data-dir>/config/memory-mode.json` (the exe-side data dir) overrides the choice the controller makes.
 //!
 //! The main window stays hidden in the tray while memory is plentiful. At elevated or critical system pressure, the poller may release a hidden main window after saving its state.
 //! The Material tray menu stays resident. It shares the WebView2 environment with the main window and the launch splash.
@@ -35,7 +35,9 @@ pub fn setting() -> Setting {
 }
 
 fn setting_from_file() -> Option<Setting> {
-    let path = dirs::config_dir()?.join("Sunshine GUI").join("memory-mode.json");
+    let path = dirs::path("config")
+        .unwrap_or_else(|| crate::paths::data_dir().join("config"))
+        .join("memory-mode.json");
     let text = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     value.get("mode").and_then(|mode| mode.as_str()).map(Setting::parse)
@@ -267,7 +269,11 @@ fn now_secs() -> u64 {
 }
 
 fn guard_path() -> Option<std::path::PathBuf> {
-    Some(dirs::config_dir()?.join("Sunshine GUI").join("memory-guard.json"))
+    Some(
+        dirs::path("config")
+            .unwrap_or_else(|| crate::paths::data_dir().join("config"))
+            .join("memory-guard.json"),
+    )
 }
 
 fn load_guard() {

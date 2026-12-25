@@ -70,16 +70,22 @@ export async function useTray(init: boolean = false, labels?: TrayMenuLabels) {
 /**
  * 托盘菜单项。`labels` 为空时用内置英文，传了就用调用方的文案（i18n）。
  * 显隐 / 开机启动 / 退出之间固定插分隔线，避免中文文案长短不一导致视觉上粘在一起。
+ * 「开机启动」只在生产构建（vite build）出现：tauri dev（debug）下 Rust 侧
+ * apply_auto_start 不写注册表，菜单留着只会显示与正式版不一致的假状态
+ * （2026-12-24 debug 隐藏）。
  */
 async function menuItems(labels?: TrayMenuLabels) {
   const l: TrayMenuLabels = labels ?? { show: 'Show / Hide', quit: 'Exit', autostart: 'Start at Login' }
-  return [
+  const items: Array<MenuItem | CheckMenuItem | PredefinedMenuItem> = [
     await MenuItemShow(l.show),
     await PredefinedMenuItem.new({ item: 'Separator' }),
-    await MenuItemAutostart(l.autostart),
-    await PredefinedMenuItem.new({ item: 'Separator' }),
-    await MenuItemExit(l.quit),
   ]
+  if (import.meta.env.PROD) {
+    items.push(await MenuItemAutostart(l.autostart))
+    items.push(await PredefinedMenuItem.new({ item: 'Separator' }))
+  }
+  items.push(await MenuItemExit(l.quit))
+  return items
 }
 
 export async function generateMenuItem() {

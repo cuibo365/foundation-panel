@@ -202,28 +202,49 @@ pub async fn pair_host(
         anyhow::bail!("主机地址为空");
     }
 
-    let (peer, net_creds) = crate::easy_remote::discovery::require_peer_sunshine_hit(app, &host)
+    // 端口/凭据来源（2026-12-24/25 用户拍板）：只读运行时内存态（调度器每
+    // 5s 刷新），不做现查兜底。端口状态由被控端 svc 自己说了算（discover
+    // 的 200/503），控制端不二次验证。
+    //
+    // 凭据：统一取本机唯一那套网络配置——凭据不一致则组网都不可能成功，
+    // 路由表在线 = 同网已证，配对路径不需要操心凭据验证。
+    let access = crate::easy_remote::resolve_peer_state(app, &host)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let creds = Creds {
-        username: net_creds.0,
-        password: net_creds.1,
+        username: access.creds.0,
+        password: access.creds.1,
     };
-    // 发现服务直接下发 **GameStream 基口**（被控端读 sunshine.conf 现报，
-    // 2026-12-20 改版；旧对端只有 webui_url，由 PeerSunshine::base_port
-    // 兼容反推）+ 版本。
-    let flavor = flavor::PairFlavor::parse(&peer.flavor);
-    let http_port = peer.base_port().context(
-        "对端 Sunshine 端口未下发且 Web UI 地址无法解析，无法确定串流端口",
-    )?;
-
+    // 版本恒为基地版：svc 是自家代码，discover 响应里 flavor 写死
+    // "foundation"（官方版没有 easy-remote-svc 宿主，discover 端点本身
+    // 就是基地版专属）。
+    let flavor = flavor::PairFlavor::Foundation;
+    let http_port = access.port;
+    // 2026-12-25 拍板：有物理直连地址就优先直连物理地址（绕过隧道）。
+    // `base`（Web UI 代理地址）和 `nv_addr`（Sunshine 串流地址）都用它；
+    // 没有物理地址才用虚拟 IP 走隧道。两种形态都是 `IP:端口`，调用方
+    // 无需区分。
+    //
+    // 配对状态与地址无关：Moonlight 按服务端 UUID 索引主机记录与证书
+    // （`computermanager.cpp:870` 的 `m_KnownHosts.value(uuid)`），换地址
+    // 拿到的 serverinfo 里 uuid 不变，已配对设备不会因此变未配对。
+    let route = access.route_kind;
+    let target_host = access.physical_ip.clone().unwrap_or_else(|| host.clone());
+    // 路由类型给 Moonlight 的 `--route` 参数用。2026-12-25 用户拍板：控制端
+    // 先恒传，moon 侧的参数解析由用户自己去加（注意：旧版 moon 的
+    // `handleUnknownOptions()` 遇未知参数会 exit(1)，moon 侧加好前跑旧包会
+    // 直接失败）。
+    let route_arg = route.as_str();
     // 所有 Web UI 请求走对端发现端口的代理（svc 用 local-auth.token 认证
     // 本机 Sunshine），不再直连对端 Web UI。scheme 恒 http（发现服务本身
     // 是明文 HTTP），网络凭据已在发现查询里验证过。
-    let base = format!("http://{host}:{}", crate::easy_remote::discovery::discovery_port());
-    let nv_addr = format!("{host}:{http_port}");
+    let base = format!(
+        "http://{target_host}:{}",
+        crate::easy_remote::discovery::discovery_port()
+    );
+    let nv_addr = format!("{target_host}:{http_port}");
     log_line(&format!(
-        "发现服务：对端串流 base={nv_addr}（版本={}），Web UI 请求走代理 {base}",
+        "发现服务：对端串流 base={nv_addr}（版本={}，路由={route_arg}），Web UI 请求走代理 {base}",
         flavor.as_str(),
     ));
 
@@ -255,33 +276,51 @@ pub async fn pair_host(
     //
     // 先判再起进程还有一个实际好处：已配对时 `moonlight pair` 会在 seek 阶段
     // 直接报 "already paired" 退出（`cli/pair.cpp:79-84`），白闪一个窗口。
-    if let Some(paired) = check_already_paired(&state, &host, http_port, started).await {
+    //
+    // 探测用 `target_host`（实际要连的地址，物理 IP 优先）：问的是「这台
+    // 主机认不认我的证书」，连的地址和探的地址必须一致，否则会出现
+    // 「探的是虚拟 IP、连的是物理 IP」这种错位。
+    if let Some(paired) = check_already_paired(&state, &target_host, http_port, started).await {
         return Ok(paired);
     }
 
-    // --- 1.5 自研握手（不启 Moonlight） ---
+    // --- 1.5 自研握手（唯一配对路径） ---
     //
-    // 走这条路径的条件：
-    // - 前端显式要求（静默配对按钮）或设 `EASY_REMOTE_PAIR_MODE=handshake`；
-    // - **对端是基地版 Sunshine**（扫码预置 PIN 只在自研握手里有实现，
-    //   官方版的握手还在验证期，默认仍走下面的 moonlight 流程）。
+    // 2026-12-25 拍板：**官方（moonlight pair 子进程）配对流程的调用已摘除**，
+    // 配对恒走自研握手，失败直接上报，不再回退到下面的 moonlight 流程。
     //
-    // 普通流程（官方版、非强制）失败时自动回退——验证期间不该因此让
-    // 「进入桌面」整个失效；强制模式失败直接上报，不回退（测试要的就是真话）。
-    // 基地版失败也不回退：moonlight 流程依赖 `GET /api/pin`，基地版没有
-    // 这个端点，回退必然再失败一次还多闪一个窗口。
+    // 原因：flavor 写死 Foundation（本函数上方），`has_preset_pin()` 恒为
+    // true，所以这个 if 条件**恒真**；而基地版没有 `GET /api/pin` 端点，
+    // moonlight 流程对基地版必然失败，回退只会多失败一次还多闪一个窗口。
+    //
+    // 条件保留不简化（`force_handshake` / `use_handshake_mode()` 照旧引用），
+    // 官方流程的函数（fetch_pending / wait_for_pending / submit_pin /
+    // wait_until_usable / rescue_flush 等）也**全部保留未删**——将来若要支持
+    // 官方版 Sunshine，把这里的 match 改回「Err 时继续往下走」即可接回。
     if force_handshake || use_handshake_mode() || flavor.has_preset_pin() {
-        match pair_direct(&exe, &host, http_port, &base, flavor, client_name, &creds, started)
-            .await
+        match pair_direct(
+            &exe,
+            &target_host,
+            http_port,
+            &base,
+            flavor,
+            client_name,
+            &creds,
+            started,
+        )
+        .await
         {
             Ok(report) => return Ok(report),
-            Err(e) if force_handshake || flavor.has_preset_pin() => {
-                log_line(&format!("自研握手（强制模式）失败，不回退：{e:#}"));
-                return Err(e);
-            }
-            Err(e) => log_line(&format!("自研握手失败，回退到 moonlight 配对：{e:#}")),
+            Err(e) => return Err(e),
         }
     }
+
+    // ------------------------------------------------------------------
+    // ↓↓↓ 官方（moonlight pair 子进程）配对流程 ↓↓↓
+    //
+    // **2026-12-25 起不再被调用**（上方自研握手失败已直接 return Err，
+    // 永远走不到这里）。代码保留未删，接回方法见上方注释。
+    // ------------------------------------------------------------------
 
     // --- 2. 清掉挂起会话 ---
     // 不清的话，同一 uniqueid 的上次残留会让这次 stage#1 直接 409。
@@ -308,6 +347,10 @@ pub async fn pair_host(
         .arg(&nv_addr)
         .arg("--pin")
         .arg(&pin)
+        // 路由类型（2026-12-25 用户拍板）：恒传，告诉 Moonlight 这次走的是
+        // 哪条路（lan / p2p / relay）。moon 侧的参数解析由用户自己加。
+        .arg("--route")
+        .arg(route_arg)
         // 便携版把 cache/ 放 exe 同级目录，cwd 跟着 exe 走最稳。
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
         // 它的 UI 会停在对话框上，函数任何路径退出都要把它带走。
@@ -363,6 +406,9 @@ pub async fn pair_host(
             //   可能误导用户删掉其他设备的配对。失败结论只留 mTLS 探测结果。）
             let alive = child.try_wait().ok().flatten().is_none();
             kill_child(&mut child).await;
+            // 连不上 = 网络问题：让物理链路探测立刻重跑一次，别让用户干等
+            // 60 秒复核周期。**不动物理 IP 本身**（存废只由探测结果决定）。
+            crate::easy_remote::runtime::trigger_probe_now(&host);
             return Ok(PairReport::done(
                 started,
                 "pending",
@@ -380,6 +426,11 @@ pub async fn pair_host(
         }
         Err(e) => {
             kill_child(&mut child).await;
+            // Web UI 请求失败：网络类错误（连接被拒 / 超时）才触发重探，
+            // 凭据被拒（401/403）不是网络问题，不触发。
+            if !e.downcast_ref::<AuthRejected>().is_some() {
+                crate::easy_remote::runtime::trigger_probe_now(&host);
+            }
             return auth_report_or_err(started, e);
         }
     };
@@ -399,7 +450,9 @@ pub async fn pair_host(
     //
     // 判据只有一个：**对端认本机证书（probe 通过）且本机 ini 里有对应的可用记录**。
     // 与 `check_already_paired` 完全同源，见 `wait_until_usable` 的注释。
-    let mut usable = ok && wait_until_usable(&exe, &host, http_port).await;
+    // 复核用 `target_host`（实际连的地址），ini 记录兜底匹配用 `host`
+    //（虚拟 IP）——ini 里的主机记录是当初连接的地址写的。
+    let mut usable = ok && wait_until_usable(&exe, &target_host, &host, http_port).await;
 
     // 轮询没等到时，先别急着判失败：Moonlight 的主机记录可能还躺在它进程内的
     // QSettings 缓存里（全新设备首次配对时尤其明显 —— ini 文件都是它现场创建
@@ -407,7 +460,7 @@ pub async fn pair_host(
     // 顺序很重要：救援失败后的 `kill_child` 是强杀，会丢未 flush 的缓存，
     // 所以救援必须在强杀之前。
     if ok && !usable {
-        usable = rescue_flush(&mut child, &exe, &host, http_port).await;
+        usable = rescue_flush(&mut child, &exe, &target_host, &host, http_port).await;
     }
 
     // 无论成败，这里都要收进程：它的窗口不会自己关。
@@ -520,18 +573,19 @@ pub struct PairStatusReport {
 /// 判据与配对流程的 [`check_already_paired`] 完全同源（[`probe`] 问对端认不认
 /// 本机证书），但没有 ini 记录时直接给「未配对」的确定结论 —— 探测是只读的，
 /// 不会拉起任何进程。
+///
+/// **【已废弃，2026-12-24】前端没有任何调用点**（全仓 grep 只有本函数与
+/// `main.rs` 的命令注册），设备详情页的配对状态走 `check_local_pair`
+/// （只读本机 `Moonlight.ini`，不联网）。保留此命令只为不破坏可能的
+/// 外部 invoke 调用；新代码不要往这儿加逻辑。
 pub async fn pair_status(app: &tauri::AppHandle, raw_host: &str) -> Result<PairStatusReport, String> {
     let host = crate::easy_remote::discovery::split_host(raw_host);
     if host.is_empty() {
         return Err("主机地址为空".to_string());
     }
-    // 与 pair_host 同源：端口一律由对端发现服务下发（sunshine.conf 基口
-    // 现报；旧对端的 webui_url 由 PeerSunshine::base_port 兼容反推），
-    // 查不到直接报错（见 require_peer_sunshine）。
-    let peer = crate::easy_remote::discovery::require_peer_sunshine(app, &host).await?;
-    let http_port = peer.base_port().ok_or_else(|| {
-        "对端 Sunshine 端口未下发且 Web UI 地址无法解析，无法确定串流端口".to_string()
-    })?;
+    // 端口来源：运行时内存态（调度器每 5s 刷新）；内存里没有 → 现查一次
+    // 发现服务兜底。查不到直接报错（见 resolve_peer_state）。
+    let http_port = crate::easy_remote::resolve_peer_state(app, &host).await?.port;
     let exe = crate::easy_remote::streaming::resolve_moonlight_path()?;
     let state = ini::State::load(&exe);
 
@@ -1002,11 +1056,11 @@ async fn pair_direct(
 ///
 /// probe 成功但 ini 里还没有记录时继续等：那是 Moonlight 的异步刷盘
 /// （`saveHost()` → 后台线程 → `pairingCompleted`，`computermanager.cpp:621`）。
-async fn wait_until_usable(exe: &Path, host: &str, http_port: u16) -> bool {
+async fn wait_until_usable(exe: &Path, host: &str, addr_fallback: &str, http_port: u16) -> bool {
     let deadline = Instant::now() + VERIFY_TIMEOUT;
     loop {
         let ini_path = current_ini_path(exe);
-        if check_usable_once(&ini_path, host, http_port).await {
+        if check_usable_once(&ini_path, host, addr_fallback, http_port).await {
             return true;
         }
         if Instant::now() >= deadline {
@@ -1021,7 +1075,16 @@ async fn wait_until_usable(exe: &Path, host: &str, http_port: u16) -> bool {
 /// 每一分支都打日志 —— 2026-12-02 的「全新设备首次配对误报」排查时发现，
 /// `identity` 缺失的分支是静默跳过的，10 秒窗口里连一行日志都没有，无法区分
 /// 「ini 还没落盘」和「根本没有轮询」。盲区一律补齐。
-async fn check_usable_once(ini_path: &Path, host: &str, http_port: u16) -> bool {
+///
+/// `host` 是**实际要连的地址**（物理 IP 优先，2026-12-25），`addr_fallback`
+/// 是它在 ini 记录里可能出现的另一个形态（虚拟 IP）——ini 里的主机记录是
+/// 按当初连接的地址写的，可能只有虚拟 IP。地址兜底匹配两个都认。
+async fn check_usable_once(
+    ini_path: &Path,
+    host: &str,
+    addr_fallback: &str,
+    http_port: u16,
+) -> bool {
     let state = ini::State::load_at(ini_path);
     let Some(identity) = state.identity.as_ref() else {
         log_line("复核等待中：本机 ini 还没有客户端身份（Moonlight 尚未落盘）");
@@ -1033,10 +1096,9 @@ async fn check_usable_once(ini_path: &Path, host: &str, http_port: u16) -> bool 
                 .with_uuid(&server_uuid)
                 .filter(|h| h.has_cert())
                 .or_else(|| {
-                    state
-                        .hosts
-                        .iter()
-                        .find(|h| h.has_cert() && h.matches_addr(host))
+                    state.hosts.iter().find(|h| {
+                        h.has_cert() && (h.matches_addr(host) || h.matches_addr(addr_fallback))
+                    })
                 });
             if record.is_some() {
                 log_line("复核通过：对端认本机证书，本机 ini 也有对应记录");
@@ -1070,7 +1132,13 @@ async fn check_usable_once(ini_path: &Path, host: &str, http_port: u16) -> bool 
 /// 做法：`taskkill /PID <pid>`（不带 `/F`）给主窗口发 `WM_CLOSE` →
 /// `CliPair.qml` 的完成对话框关闭 → `Qt.quit()` → 正常退出 →
 /// QSettings 析构时强制落盘。之后等它退出（最多 3 秒）再复核一轮。
-async fn rescue_flush(child: &mut tokio::process::Child, exe: &Path, host: &str, http_port: u16) -> bool {
+async fn rescue_flush(
+    child: &mut tokio::process::Child,
+    exe: &Path,
+    host: &str,
+    addr_fallback: &str,
+    http_port: u16,
+) -> bool {
     if matches!(child.try_wait(), Ok(Some(_))) {
         log_line("Moonlight 已自行退出，等它的配置落盘后做最后一轮复核");
     } else if let Some(pid) = child.id() {
@@ -1104,7 +1172,7 @@ async fn rescue_flush(child: &mut tokio::process::Child, exe: &Path, host: &str,
     let deadline = Instant::now() + RESCUE_RECHECK_TIMEOUT;
     loop {
         let ini_path = current_ini_path(exe);
-        if check_usable_once(&ini_path, host, http_port).await {
+        if check_usable_once(&ini_path, host, addr_fallback, http_port).await {
             log_line("救援成功：Moonlight 退出后配置已落盘，复核通过");
             return true;
         }

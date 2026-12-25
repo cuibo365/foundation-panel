@@ -82,9 +82,10 @@ fn snapshot(state: &OverlayState) -> SettingsStatus {
     }
 }
 fn path() -> Result<PathBuf, String> {
-    crate::test_isolation::config_dir()
-        .map(|p| p.join("Sunshine GUI").join("enhancement-controls.json"))
-        .ok_or("nr_settings_path".into())
+    // exe 同级 data\config（easy-remote-client 布局；测试隔离 profile 优先）。
+    Ok(crate::test_isolation::path("config")
+        .unwrap_or_else(|| crate::paths::data_dir().join("config"))
+        .join("enhancement-controls.json"))
 }
 fn save(settings: &Settings) -> Result<(), String> {
     let path = path()?;

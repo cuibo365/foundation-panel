@@ -18,7 +18,7 @@
 //!
 //! 控制端**必须**查到发现服务才继续：查不到视为「对端未运行 easy-remote
 //! 服务」直接报错——产品语义就是被控端必须装好服务才能被控制，控制端不允许
-//! 拿默认端口盲连（见 [`require_peer_sunshine`]）。
+//! 拿默认端口盲连（见 [`super::runtime`] 的调度器与动作路径约定）。
 //!
 //! # 服务端在哪
 //!
@@ -54,6 +54,12 @@ pub fn discovery_port() -> u16 {
         .unwrap_or(DEFAULT_DISCOVERY_PORT)
 }
 
+/// 503 的两种情形在报错文本里的标记（调度器据此区分「没装」与「没启动」）。
+///
+/// 只在这里定义一份：调度器引用常量，不去匹配裸字面量。
+pub const MARK_NOT_INSTALLED: &str = "未安装 Sunshine";
+pub const MARK_NOT_RUNNING: &str = "Sunshine 未启动";
+
 /// `GET /sunshine` 的响应体：对端 Sunshine 的连接信息。
 ///
 /// 服务端（生成这份 JSON 的那一侧）已经搬到 `easy-remote-svc`，所以本进程
@@ -88,6 +94,11 @@ pub struct PeerSunshine {
     #[serde(default)]
     #[allow(dead_code)]
     pub password: String,
+    /// 对端局域网 IPv4 列表（2026-12-24 新字段，svc 的 `discover_handler`
+    /// 下发）。控制端逐个 TCP 探测后优选「物理直连」地址；旧版对端不下发
+    /// → 空列表，退回虚拟 IP 直连。
+    #[serde(default)]
+    pub lan_ips: Vec<String>,
 }
 
 impl PeerSunshine {
@@ -126,23 +137,16 @@ pub fn split_host(raw: &str) -> String {
 /// 返回值三态：
 /// - `Ok(Some)`：对端可用，拿到了连接信息；
 /// - `Ok(None)`：查不到（网络不通 / 鉴权失败 / 响应异常），调用方给通用报错；
-/// - `Err(text)`：**对端明确说了不支持**（未安装 Sunshine，HTTP 503），
+/// - `Err(text)`：**对端明确说了不支持**（503，Sunshine 未装/未启动），
 ///   报错文案来自对端，直接透传给用户。
-/// 查询对端的 Sunshine 连接信息，同时返回**命中的那套网络凭据**。
 ///
-/// 用本机已知网络凭据逐套尝试：网络错误直接放弃（换凭据救不了不通的网络），
-/// 401 换下一套，全部 401 视为查不到（两台设备不在同一个网络 / 凭据不一致）。
-///
-/// 返回值三态：
-/// - `Ok(Some)`：对端可用，拿到连接信息 + 命中的 `(网络名, 网络密钥)`
-///   （后续走对端代理的请求直接用它，不必再逐套试）；
-/// - `Ok(None)`：查不到（网络不通 / 鉴权失败 / 响应异常），调用方给通用报错；
-/// - `Err(text)`：**对端明确说了不支持**（未安装 Sunshine，HTTP 503），
-///   报错文案来自对端，直接透传给用户。
-async fn fetch_peer_sunshine_hit(
+/// 凭据（2026-12-25 拍板）：本机已知网络凭据逐套尝试只服务于**请求本身的
+/// Basic 认证**，命中的凭据不外传——凭据不一致则组网都不可能成功，消费方
+/// （配对代理请求）直接取本机唯一那套配置即可，无需从这里二次传递。
+pub(crate) async fn fetch_peer_sunshine_hit(
     app: &AppHandle,
     host: &str,
-) -> Result<Option<(PeerSunshine, (String, String))>, String> {
+) -> Result<Option<PeerSunshine>, String> {
     let host = host.trim();
     if host.is_empty() {
         return Ok(None);
@@ -158,13 +162,13 @@ async fn fetch_peer_sunshine_hit(
     {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("[discovery] 构建 HTTP 客户端失败：{e}");
+            log::warn!("[discovery] 构建 HTTP 客户端失败：{e}");
             return Ok(None);
         }
     };
     let creds = crate::easy_remote::collect_network_credentials(app).await;
     if creds.is_empty() {
-        eprintln!(
+        log::warn!(
             "[discovery] 本机没有可用的网络凭据（没有任何已保存的网络配置），无法通过对端发现服务的 Basic 认证"
         );
         return Ok(None);
@@ -178,85 +182,59 @@ async fn fetch_peer_sunshine_hit(
         {
             Ok(resp) => resp,
             Err(e) => {
-                eprintln!("[discovery] 查询 {url} 失败：{e}");
+                log::warn!("[discovery] 查询 {url} 失败：{e}");
                 return Ok(None);
             }
         };
         match resp.status().as_u16() {
             200 => {
                 return match resp.json::<PeerSunshine>().await {
-                    Ok(info) => Ok(Some((info, (name.clone(), secret.clone())))),
+                    Ok(info) => {
+                        // 成功日志在调用侧（discovery_scheduler 的
+                        // `[discover] {ip} ok（耗时）：候选 [...]`），那里信息
+                        // 更全（带耗时 + 候选 IP 全列表），这里不再重复打。
+                        Ok(Some(info))
+                    }
                     Err(e) => {
-                        eprintln!("[discovery] 解析 {url} 响应失败：{e}");
+                        log::warn!("[discovery] 解析 {url} 响应失败：{e}");
                         Ok(None)
                     }
                 };
             }
-            // 对端装了 easy-remote 但没装 Sunshine：明确的「不支持远程控制」，
-            // 透传对端的解释给调用方，别让用户以为是网络或配对问题。
+            // 对端装了 easy-remote 但 Sunshine 不可用：明确的「不支持远程
+            // 控制」，透传对端的解释给调用方，别让用户以为是网络或配对问题。
+            // 503 有两种（svc 的探活结果）：
+            //   - sunshine_not_installed：根本没装 Sunshine；
+            //   - sunshine_not_running：装了但没启动（探活失败）。
             503 => {
-                eprintln!("[discovery] {url} 返回 503：对端未安装 Sunshine");
-                return Err(
-                    "被控端未安装 Sunshine（不支持远程控制）——\
+                // 读 body 里的 error 字段区分两种。body 读失败就按「未安装」
+                // 处理（保守：没装的话更常见，且文案都指向被控端）。
+                let body = resp.text().await.unwrap_or_default();
+                if body.contains("sunshine_not_running") {
+                    log::warn!("[discovery] {url} 返回 503：对端的 Sunshine 未启动");
+                    return Err(format!(
+                        "被控端的 {MARK_NOT_RUNNING}（请在被控端启动 Sunshine 后重试）"
+                    ));
+                }
+                log::warn!("[discovery] {url} 返回 503：对端未安装 Sunshine");
+                return Err(format!(
+                    "被控端{MARK_NOT_INSTALLED}（不支持远程控制）——\
                      需要在被控端安装 easy-remote 时勾选 Sunshine 组件"
-                        .to_string(),
-                );
+                ));
             }
             // 这套凭据对端不认，换下一套（同机可能保存过多个网络的配置）。
             401 => continue,
             code => {
-                eprintln!("[discovery] 查询 {url} 返回 {code}");
+                log::warn!("[discovery] 查询 {url} 返回 {code}");
                 return Ok(None);
             }
         }
     }
-    eprintln!(
+    log::warn!(
         "[discovery] {url} 鉴权失败：本机 {} 套网络凭据均被拒绝——两台设备可能不在同一个网络里",
         creds.len()
     );
     Ok(None)
-}
-
-/// 同 [`fetch_peer_sunshine_hit`]，但只取连接信息（丢弃命中的凭据）。
-pub async fn fetch_peer_sunshine(
-    app: &AppHandle,
-    host: &str,
-) -> Result<Option<PeerSunshine>, String> {
-    Ok(fetch_peer_sunshine_hit(app, host).await?.map(|(info, _)| info))
-}
-
-/// 同 [`fetch_peer_sunshine`]，但「查不到」直接报错——这是控制端各入口
-/// （配对 / 状态探测 / 串流）的**正常路径**。
-///
-/// 报错而不是回落默认端口：被控端可能自定义了 Sunshine 端口，盲连默认值
-/// 的失败表现（连接超时 / 证书校验失败）远不如一句明确的错误提示好排查。
-pub async fn require_peer_sunshine(app: &AppHandle, host: &str) -> Result<PeerSunshine, String> {
-    let host = host.trim();
-    match fetch_peer_sunshine(app, host).await {
-        Ok(Some(info)) => Ok(info),
-        Ok(None) => Err(format!(
-            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/discover 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
-            discovery_port()
-        )),
-        Err(text) => Err(text),
-    }
-}
-
-/// 同 [`require_peer_sunshine`]，但同时返回查询时命中的网络凭据——
-/// 后续走对端代理（`/peer/*`）的请求直接复用它，不必再逐套试错。
-pub async fn require_peer_sunshine_hit(
-    app: &AppHandle,
-    host: &str,
-) -> Result<(PeerSunshine, (String, String)), String> {
-    let host = host.trim();
-    match fetch_peer_sunshine_hit(app, host).await {
-        Ok(Some((info, creds))) => Ok((info, creds)),
-        Ok(None) => Err(format!(
-            "无法获取被控端的 Sunshine 配置（发现服务 http://{host}:{}/discover 鉴权失败或无响应）——确认对端已启动 easy-remote 服务，且两台设备在同一个网络里",
-            discovery_port()
-        )),
-        Err(text) => Err(text),
-    }
 }
 
 #[cfg(test)]

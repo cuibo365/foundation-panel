@@ -97,10 +97,9 @@ impl LogCollector {
 /// Where the panel keeps its own log between runs. The viewer reads the
 /// in-memory entries; the file is the support copy and stays UTF-8.
 pub fn panel_log_path() -> PathBuf {
-    crate::test_isolation::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Sunshine GUI")
-        .join("logs")
+    // exe 同级 data\logs（easy-remote-client 布局；测试隔离 profile 优先）。
+    crate::test_isolation::path("data")
+        .unwrap_or_else(|| crate::paths::data_dir().join("logs"))
         .join("panel.log")
 }
 

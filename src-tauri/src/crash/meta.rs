@@ -244,9 +244,9 @@ pub fn errors_enabled(conf_text: &str) -> bool {
     conf_value(conf_text, "telemetry_consent") != "off"
 }
 
-/// <base>/AlkaidLab/Sunshine Panel/crashes/pending
+/// <base>/crashes/pending
 pub fn pending_dir_in(base: &Path) -> PathBuf {
-    base.join("AlkaidLab").join("Sunshine Panel").join("crashes").join("pending")
+    base.join("crashes").join("pending")
 }
 
 pub const DEFAULT_ENDPOINT: &str = "https://api.alkaidlab.com";

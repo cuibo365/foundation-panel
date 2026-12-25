@@ -46,6 +46,21 @@ export interface RemoteDevice {
   version?: string
   /** 对端 peer id。详情「设备 ID」用它显示（device_id 在直连下就是虚拟 IP）。 */
   peer_id?: number
+  /**
+   * 物理直连地址（局域网 IPv4），探测成功才有值。
+   *
+   * 2026-12-25：物理 IP 随设备数据一起存，**不再由详情页单独轮询维护**——
+   * 组件复用（Vue Router 同一路由换 params 不重新挂载）会让组件级的裸 ref
+   * 残留上一台设备的值，显示成「物理 IP 串到别的设备上」。跟着设备条目走
+   * 就没这个问题，顺带省掉详情页那个 5s 轮询。
+   */
+  physical_ip?: string | null
+  /**
+   * 上一轮 discover 的终态（ok / not_running / not_installed / unreachable）。
+   * PC 设备的「在线」判定用（在线 = discover Ok）。落盘名册里没有这个字段，
+   * 首轮轮询更新前视为离线。
+   */
+  port_state?: string
 }
 
 /** `client_refresh` 的返回。`changed=false` 表示服务端配置没变，前端什么都不做。 */
@@ -243,7 +258,12 @@ const directRoster = new Map<string, RemoteDevice>()
 /** 是否已经从 `devices.json` 铺过一次离线名册（进入 / 退出直连时重置）。 */
 let rosterHydrated = false
 
-/** `data\devices.json` 的一行，字段与 Rust 侧 `devices::CachedDevice` 对齐。 */
+/**
+ * `data\devices.json` 的一行，字段与 Rust 侧 `devices::CachedDevice` 对齐。
+ *
+ * 名册只是**设备身份与展示信息**的落盘快照：端口状态、局域网候选、探测结果
+ * 这些运行时状态都在后端内存里（每 5s 刷新），不随名册下发。
+ */
 interface CachedDeviceRow {
   hostname: string
   virtual_ip: string
@@ -715,6 +735,12 @@ async function loadPeerIps() {
           version: peer.version,
           peer_id: peer.peer_id,
           virtual_ip: peer.virtual_ip,
+          // 物理直连地址随设备数据一起存（后端探测结果）。没探到是 null，
+          // 详情页显示 `-`——每台设备各存各的，不会互相串。
+          physical_ip: peer.physical_ip,
+          // discover 终态随设备数据一起存：PC 的「在线」= discover Ok，
+          // isDeviceOnline 直接读本条目，不另查 runtime。
+          port_state: peer.port_state,
           is_self: false,
         })
       }
@@ -758,10 +784,16 @@ async function loadPeerIps() {
 /**
  * 该设备当前是否「在线」。
  *
- * 在线 = 本机路由表里有对端 **且数据面可通**（Rust 侧已判定）：
- * p2p 直连恒可通；中继路由取决于初始节点是否允许中继（disable_relay_data）
- * —— 初始节点禁了数据转发（feature_flag.avoid_relay_data=true）时，relay
- * 路由只剩 RPC 可达，串流打不出画面，不算在线；允许中继的中继路由算在线。
+ * PC（2026-12-25 拍板）：在线 = 本机路由表里有对端 **且 discover Ok**——
+ * 被控端 Sunshine 在跑、可控制才算在线；NotRunning / NotInstalled / Unreachable
+ * 一律离线（设备活着但控制不了，对用户等同离线）。discover 结果每轮（5s
+ * 轮询触发）覆盖写入，见后端 discovery_scheduler。掉出路由表的设备 discover
+ * 不会再发（目标筛选就是路由表），port_state 停在旧值，所以「路由表里有对端」
+ * 这层前置必须保留，不能只看 port_state。
+ *
+ * 移动端没有发现服务（discovery_scheduler 明确跳过它们），discover 永远
+ * 发不了，保持原判据：p2p 直连或中继可通即在线。
+ *
  * 本机自己永远返回 false —— 列表里本机不展示网络状态。
  */
 function isDeviceOnline(device: RemoteDevice) {
@@ -770,9 +802,13 @@ function isDeviceOnline(device: RemoteDevice) {
   }
   const detail = peerDetails.value.get(stripIpPrefix(device.virtual_ip))
   if (!detail) {
+    // 掉出路由表：隧道层面已不可达，无论上一轮 discover 结果如何都算离线。
     return false
   }
-  return detail.route === 'p2p' || detail.relay_ok
+  if (isMobileVersion(device.version)) {
+    return detail.route === 'p2p' || detail.relay_ok
+  }
+  return device.port_state === 'ok'
 }
 
 /** 该设备的链路细节；本机或未连接时返回 undefined，界面显示 `-`。 */

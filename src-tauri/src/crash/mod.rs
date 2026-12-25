@@ -6,7 +6,8 @@
 //!   and what they point at; no full memory) and a meta, from a worker thread made at start, like the host does (`src/crash/` of the host).
 //! * A failure of a WebView2 process (`ProcessFailed`) is recorded as kind "panic" with the failure kind and exit code as its one frame.
 //!
-//! Reports go to `%LOCALAPPDATA%\AlkaidLab\Sunshine Panel\crashes\pending` (the install folder is not writable by a standard user). They are
+//! Reports go to the exe-side `data\crashes\pending` folder (easy-remote-client layout; the exe dir is writable by the
+//! person running it). They are
 //! sent on the next start and every 30 minutes while error reports are on (`telemetry_errors` of the host's sunshine.conf, default on), with
 //! the host's install id (`<config>/telemetry/install_id`); at most 20 stay, none is kept once error reports are turned off, and nothing here
 //! waits on anything the panel needs to start.
@@ -114,7 +115,8 @@ fn pending_dir() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
-    let base = crate::test_isolation::data_local_dir().unwrap_or_else(std::env::temp_dir);
+    // exe 同级 data\crashes\pending（easy-remote-client 布局；测试隔离 profile 优先）。
+    let base = crate::test_isolation::path("data").unwrap_or_else(crate::paths::data_dir);
     meta::pending_dir_in(&base)
 }
 

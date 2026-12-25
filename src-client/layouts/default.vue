@@ -32,6 +32,10 @@ useRemoteClient()
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+  /* 页面自绘背景：卡片外的边距区域原来透明，露出的是 Rust 侧 surface.rs
+     给窗口刷的 boot 底色（#f6f6ff 淡紫，easy-remote 没这个机制所以是白）。
+     跟主题走（浅色白/深色深灰），透明漏洞堵上，颜色与卡片同源。 */
+  background: var(--p-content-background);
 }
 
 .app-body {

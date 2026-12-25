@@ -269,10 +269,9 @@ fn run_transaction(
 
 impl FileJournal {
     fn new() -> io::Result<Self> {
-        let directory = crate::test_isolation::data_local_dir()
-            .ok_or_else(|| io::Error::other("user local data directory is unavailable"))?
-            .join("Sunshine GUI")
-            .join("touch-keyboard");
+        // exe 同级 data\touch-keyboard（easy-remote-client 布局；测试隔离 profile 优先）。
+        let directory = crate::test_isolation::path("data")
+            .unwrap_or_else(|| crate::paths::data_dir().join("touch-keyboard"));
         Ok(Self {
             path: directory.join("preference-v1.jsonl"),
             directory,
