@@ -530,7 +530,8 @@ fn is_mobile_version(version: &str) -> bool {
 /// 每轮 `client_peers` 成功返回时调用：对可通设备发起 discover，必要时
 /// 顺带做一次物理 IP 探测。
 ///
-/// discover 全部在后台任务里做，**绝不阻塞** 5s 轮询本身。
+/// **每台设备一个独立后台任务**（2026-12-25 拍板，多台并行），互不阻塞，
+/// 也**绝不阻塞** 5s 轮询本身。
 fn discovery_scheduler(app: &tauri::AppHandle, peers: &[ClientPeer]) {
     let mut targets: Vec<String> = Vec::new();
     for peer in peers {
@@ -555,14 +556,25 @@ fn discovery_scheduler(app: &tauri::AppHandle, peers: &[ClientPeer]) {
     }
 
     let app = app.clone();
-    tokio::spawn(async move {
-        for ip in targets {
+    // 2026-12-25 拍板：**每台设备一个独立任务**，多台并行。原来的单任务串行
+    // 循环里，一台无响应设备要吃满 3s discover 超时才能轮到下一台，设备一多
+    // 一轮就超出 5s tick，后一轮的任务跟前一轮叠在同一条队里。
+    // 各设备状态写回都是独立的内存槽，并行互不干扰；设备级去重不做——
+    // 5s 一轮的节奏下重叠窗口很小，真正防重靠的是动作路径等的 Notify 语义。
+    for ip in targets {
+        let app = app.clone();
+        let ip = ip.clone();
+        tokio::spawn(async move {
             // 标在途：动作路径（配对 / 进入桌面）看到内存态 in_flight 时，
             // 等这个信号拿最终状态，而不是干等下一轮 5s 轮询。
             runtime::mark_in_flight(&ip);
             // 计时起点：discover 接口（fetch_peer_sunshine_hit 整体）的日志
             // 不论成败都带耗时——排查「设备为什么离线 / 为什么这么慢」看这一条。
             let started = std::time::Instant::now();
+            // 本次节拍的开始时间（epoch 毫秒）：探测的 next_probe_at 从这里
+            // 起算，不从结果写回时刻起算——否则探测耗时会把下一拍顶过一个
+            // tick，白白浪费一个节拍（2026-12-25 拍板）。
+            let tick_started_ms = runtime::now_ms();
             match crate::easy_remote::discovery::fetch_peer_sunshine_hit(&app, &ip).await {
                 Ok(Some(info)) => {
                     let port = info.base_port().unwrap_or(0);
@@ -581,13 +593,13 @@ fn discovery_scheduler(app: &tauri::AppHandle, peers: &[ClientPeer]) {
                                 "[probe] {ip} 物理直连命中 {hit}:{port}（候选 {} 个）",
                                 lan_ips.len()
                             );
-                            runtime::apply_probe_result(&ip, Some(hit));
+                            runtime::apply_probe_result(&ip, Some(hit), tick_started_ms);
                         } else {
                             log::warn!(
                                 "[probe] {ip} 物理直连探测失败：{} 个候选均无响应（port={port}），按退避重试",
                                 lan_ips.len()
                             );
-                            runtime::apply_probe_result(&ip, None);
+                            runtime::apply_probe_result(&ip, None, tick_started_ms);
                         }
                     }
                 }
@@ -621,8 +633,8 @@ fn discovery_scheduler(app: &tauri::AppHandle, peers: &[ClientPeer]) {
             if let Some(notify) = runtime::notify_handle(&ip) {
                 notify.notify_waiters();
             }
-        }
-    });
+        });
+    }
 }
 
 #[tauri::command]
@@ -743,52 +755,49 @@ pub(crate) async fn stop_network_instance(
     Ok(OperationOutcome::applied())
 }
 
-/// 收集本机已保存网络配置的网络名 / 网络密钥集合。
+/// 收集本机网络凭据（**只取 data.json `direct` 里那个实例**，2026-12-25 拍板）。
 ///
-/// 来源是 core 的实例配置（每个实例一份 `<instance_id>.toml`）——库里存的
-/// 就是「本机认识的所有网络凭据」，与哪个模式无关。
+/// 锚点是 `direct.instance_id`——用户当前登录的网络实例（单网络设计）。
+/// core 里即使残留了别的实例（反复登录可能攒下多个 `<instance_id>.toml`），
+/// 也与凭据无关：不遍历、不逐套尝试。这同时把 discover 的超时上界钉死在
+/// 3s——不存在「401 换下一套」把 3s × 凭据数拖过 5s tick 的可能。
 ///
 /// 当前只有发现服务（`discovery`）用它做 HTTP Basic 认证的凭据：被控端校验
 /// 对端请求、控制端构造对端请求，两侧统一从 core 取，不引入第二套口令。
 ///
-/// RPC 没连上 / 查询失败都返回空集合——调用方把它当成「没有凭据」，
-/// 不放大成错误。
+/// RPC 没连上 / 查询失败 / 未登录（instance_id 缺失或非法）都返回空集合——
+/// 调用方把它当成「没有凭据」，不放大成错误。
 pub(crate) async fn collect_network_credentials(_app: &AppHandle) -> Vec<(String, String)> {
+    // 锚点：data.json 的 direct.instance_id（登录成功时写入的稳定实例 id）。
+    let direct = crate::easy_remote::client::get_direct_config();
+    let Ok(id) = parse_instance_id(&direct.instance_id) else {
+        return Vec::new();
+    };
     let Ok(rpc) = core_rpc::shared().await else {
         return Vec::new();
     };
-    let Ok(list) = rpc
+    let Ok(resp) = rpc
         .web_client()
-        .list_network_instance(ctrl(), ListNetworkInstanceRequest {})
+        .get_network_instance_config(
+            ctrl(),
+            GetNetworkInstanceConfigRequest {
+                inst_id: Some(id.into()),
+            },
+        )
         .await
     else {
         return Vec::new();
     };
-
-    let mut out = Vec::new();
-    for id in list.inst_ids {
-        let Ok(resp) = rpc
-            .web_client()
-            .get_network_instance_config(
-                ctrl(),
-                GetNetworkInstanceConfigRequest {
-                    inst_id: Some(id),
-                },
-            )
-            .await
-        else {
-            continue;
-        };
-        let Some(cfg) = resp.config else { continue };
-        // 任一字段为空都没法构成 Basic 凭据（比如配置还没套用完整），跳过。
-        let name = cfg.network_name.unwrap_or_default().trim().to_string();
-        let secret = cfg.network_secret.unwrap_or_default().trim().to_string();
-        if name.is_empty() || secret.is_empty() {
-            continue;
-        }
-        out.push((name, secret));
+    let Some(cfg) = resp.config else {
+        return Vec::new();
+    };
+    // 任一字段为空都没法构成 Basic 凭据（比如配置还没套用完整），按无凭据。
+    let name = cfg.network_name.unwrap_or_default().trim().to_string();
+    let secret = cfg.network_secret.unwrap_or_default().trim().to_string();
+    if name.is_empty() || secret.is_empty() {
+        return Vec::new();
     }
-    out
+    vec![(name, secret)]
 }
 
 #[tauri::command]

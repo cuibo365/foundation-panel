@@ -22,14 +22,20 @@
 //!      503 not_installed→ port_state = NotInstalled（探测挂起）
 //!      超时/连接失败     → port_state = Unreachable（探测挂起）
 //!   ② 探测（仅本轮 discover=Ok 且 now ≥ next_probe_at 且候选非空）
-//!      成功 → physical_ip = 首个通的，probe_fails = 0，next_probe_at = now+60s
-//!      失败 → probe_fails += 1，next_probe_at = now + min(5×2^(fails-1), 600)
+//!      成功 → physical_ip = 首个通的，probe_fails = 0，next_probe_at = 节拍开始+60s
+//!      失败 → probe_fails += 1，next_probe_at = 节拍开始 + min(5×2^(fails-1), 600)
+//!      （「节拍开始」= 本轮设备任务起点，不是结果写回时刻——探测要耗几百
+//!      毫秒，按写回时刻起算会把下一次探测顶过下一个 tick，白等一拍。）
 //! ```
 //!
 //! 转换规则（每轮比对上一轮状态）：
-//! - `Ok → 非 Ok`：探测挂起 + `physical_ip` 失效（置 None）；
-//! - `非 Ok → Ok`：`probe_fails = 0` + `next_probe_at = now`（当轮重探）；
-//! - 候选（`lan_ips`）变了：`probe_fails = 0` + `next_probe_at = now`（当轮重探）。
+//! - `Ok → 非 Ok`：探测挂起（probe_due 只认 Ok），**`physical_ip` 与
+//!   `probe_fails` 都保留**（2026-12-25 用户拍板：那是辛苦探测/积累出来的
+//!   状态，svc 探活抖一次不该蒸发；动作路径在非 Ok 时本来就走不到）；
+//! - `非 Ok → Ok`：`next_probe_at = now`（当轮立即补探一次），但
+//!   **`probe_fails` 保留**——补探失败继续按原退避节奏爬，不从头 5s 再来；
+//! - 候选（`lan_ips`）变了：`probe_fails = 0` + `next_probe_at = now`
+//!   （当轮重探，退避从头爬——旧结果对新 IP 无效）。
 //!
 //! **候选不变时探测状态完全不动** —— 失败中的退避继续爬升不被打断，
 //! 成功过的 60s 复核节奏不受扰。这是防止「discover 每 5s 清零一次
@@ -168,7 +174,7 @@ fn with_store<T>(f: impl FnOnce(&mut RuntimeStore) -> T) -> T {
     f(&mut guard)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -255,10 +261,14 @@ pub fn apply_discover_ok(virtual_ip: &str, port: u16, lan_ips: &[String]) {
         slot.sunshine_port = Some(port);
         let candidates_changed = slot.lan_ips != lan_ips;
         slot.lan_ips = lan_ips.to_vec();
-        if !was_ok || candidates_changed {
-            // 非 ok → ok：端口刚恢复，当轮就重探。
-            // 候选变了：旧探测结果对新 IP 无效，当轮就重探。
+        if candidates_changed {
+            // 候选变了：旧探测结果对新 IP 无效，当轮就重探，退避从头爬。
             slot.probe_fails = 0;
+            slot.next_probe_at = now;
+        } else if !was_ok {
+            // 非 ok → ok（svc 探活抖动恢复）：当轮立即补探一次，但
+            // **probe_fails 保留**（2026-12-25 用户拍板：立即探一次可以，
+            // 没说退避从头来——这次补探再失败就接着按原节奏爬）。
             slot.next_probe_at = now;
         }
     });
@@ -273,19 +283,23 @@ pub fn apply_discover_unavailable(virtual_ip: &str, state: PortState) {
             .devices
             .entry(virtual_ip.to_string())
             .or_insert_with(DeviceRuntime::new);
-        let was_ok = slot.port_state == PortState::Ok;
         slot.port_state = state;
         slot.in_flight = false;
-        if was_ok {
-            // ok → 非 ok：端口不通了，物理 IP 探测挂起，已有结果失效。
-            slot.physical_ip = None;
-        }
+        // ok → 非 ok：只挂起探测（probe_due 只认 Ok），**不清 physical_ip**。
+        // 2026-12-25 用户拍板：物理 IP 是辛苦探测出来的结果，svc 探活抖一次
+        // （比如瞬时 not_running）不该把它蒸发掉；下一次探测自然会刷新它。
+        // 之前在这里置 None 的后果：discover 闪断一次，设备详情页的物理 IP
+        // 就消失，动作路径也退回虚拟 IP 走隧道。
     });
 }
 
 /// 记录一次探测结果。返回 `true` = 探测成功。
-pub fn apply_probe_result(virtual_ip: &str, hit: Option<String>) -> bool {
-    let now = now_ms();
+///
+/// `tick_started_ms` 是**本次节拍的开始时间**（设备任务起点的 epoch 毫秒）。
+/// `next_probe_at` 从它起算，**不是从结果写回时刻**——探测本身要耗几百毫秒，
+/// 按 now 起算会把下一次探测推过下一个 tick 的门口，白白多等一个节拍
+/// （2026-12-25 拍板）。
+pub fn apply_probe_result(virtual_ip: &str, hit: Option<String>, tick_started_ms: u64) -> bool {
     with_store(|store| {
         let slot = store
             .devices
@@ -295,14 +309,14 @@ pub fn apply_probe_result(virtual_ip: &str, hit: Option<String>) -> bool {
             Some(ip) => {
                 slot.physical_ip = Some(ip);
                 slot.probe_fails = 0;
-                slot.next_probe_at = now + PROBE_RECHECK_SECS * 1000;
+                slot.next_probe_at = tick_started_ms + PROBE_RECHECK_SECS * 1000;
                 true
             }
             None => {
                 slot.physical_ip = None;
                 slot.probe_fails = slot.probe_fails.saturating_add(1);
                 let delay = probe_backoff_secs(slot.probe_fails) * 1000;
-                slot.next_probe_at = now + delay;
+                slot.next_probe_at = tick_started_ms + delay;
                 false
             }
         }
